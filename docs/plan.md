@@ -84,16 +84,26 @@ to the vertex declaration and strides (`D3DVertexShader_Bind`, `sub_8222F850`) a
 
 ## Stutters
 
-`rex_hitches.log` (test builds: `switch_profile_stacks`, `switch_profile_hitches_only`) has the call stacks of every frame
-over 45 ms; `python3 tools/hitch_report.py rex_hitches.log --elf out/deployments/<id>/me1.elf` names the functions. Run 11:
-the first time something happened (a shot, a panel) and every 30 s, the game's own thread was busy in two loops, now
-native (`app/me1_src/me1_native_cpu.cpp`, `me1_native_glyph_packer`, `me1_native_gc`):
+The game's own thread has ~18 ms of work in a frame of 33, so a one-off of more than ~12 ms shows. `rex_hitches.log` (test
+builds: `switch_profile_stacks`, `switch_profile_hitches_only`) has the call stacks of every frame over 45 ms;
+`python3 tools/hitch_report.py rex_hitches.log --elf out/deployments/<id>/me1.elf` names the functions. The recorder itself
+costs a pause of 80 to 90 ms every 10 s (run 12): it is off unless a stutter is being looked for.
 
-- Scaleform's glyph packer (`sub_82B5FE38`), ~80 ms for each movie opened for the first time.
-- Unreal's reachability pass (`sub_82302410`), ~50 ms a garbage collection. The recompiler drops `dcbt` (prefetch); 91
-  functions have it, but the others together are 2.4 % of the game thread's time.
+What it found is native now (`app/me1_src/me1_native_cpu.cpp`; times on the console, CPU 1326 MHz):
 
-`python3 tools/tests/native_cpu/native_test.py` runs the game's own code for both in an interpreter and compares.
+- Unreal's garbage collection (`sub_82302CF0`), every 30 s and whenever a fight asks for it: 55 to 60 ms. Run 12's version
+  had prefetches (the recompiler drops `dcbt`), still on one core, and was a quarter faster. Run 13's shares the marking
+  between the game's thread and three helpers, one a core (`me1_native_gc`, `me1_native_gc_helpers`).
+- Scaleform's glyph packer (`sub_82B5FE38`), ~80 ms for each movie opened for the first time; 13 to 17 ms in run 12
+  (`me1_native_glyph_packer`).
+- The next object of a class (`sub_82210970`), 30 ms when a script asks, and the number of a name (`sub_82389648`), 27 ms in
+  one frame of a dialogue (`me1_native_lookups`).
+
+The log has a `[gc]` line a collection and a `[glyphs]` line a font.
+
+`tools/tests/native_cpu`: `native_test.py` runs the game's own code (in an interpreter) and the native file on the same
+memory and compares; `planted.py` checks that it notices mistakes; `gc_threads.sh` is the collection's threads on a heap of
+the game's size, with ThreadSanitizer too.
 
 ## Looking into a frame
 

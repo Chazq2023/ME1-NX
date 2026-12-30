@@ -108,6 +108,7 @@ def run(img,fn,args,mem,limit=4000,fargs=(),calls=None,regs=None):
             elif xo==104: g[rt]=(-A)&M; res=g[rt]
             elif xo==235: g[rt]=(s(A,32)*s(B,32))&M; res=g[rt]
             elif xo==459: g[rt]=(A&0xffffffff)//(B&0xffffffff); res=g[rt]
+            elif xo==491: q=abs(s(A,32))//abs(s(B,32)); g[rt]=(q if (s(A,32)<0)==(s(B,32)<0) else -q)&M; res=g[rt]
             elif xo==28: g[ra]=SS&B; res=g[ra]
             elif xo==60: g[ra]=SS&~B&M; res=g[ra]
             elif xo==444: g[ra]=SS|B; res=g[ra]
@@ -169,6 +170,9 @@ def run(img,fn,args,mem,limit=4000,fargs=(),calls=None,regs=None):
             elif op==63 and xo in(0,32): cmpset(rt>>2,f[ra],f[rb]); pc=nx; continue
             else: raise Halt('fp %d/%d at %08X'%(op,xo,pc))
             f[rt]=sg(r) if op==59 else r; raw.pop(rt,0)
+        elif op==3:   # twi: a trap (a division by zero, for one) that must not go off
+            a=s(g[ra],32); b=s(w&0xffff,16); ua=g[ra]&0xffffffff; ub=b&0xffffffff
+            if (rt&16 and a<b) or (rt&8 and a>b) or (rt&4 and a==b) or (rt&2 and ua<ub) or (rt&1 and ua>ub): raise Halt('trap at %08X'%pc)
         else: raise Halt('op %d at %08X'%(op,pc))
         pc=nx
     raise Halt('limit')

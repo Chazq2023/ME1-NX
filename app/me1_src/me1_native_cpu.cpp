@@ -1,46 +1,69 @@
-// ME1-NX (2026-12-30): two routines of the game that made it stutter, natively.
+// ME1-NX (2026-12-30): routines of the game that made it stutter, natively.
 //
-// Run 11 (handheld, CPU 1326 MHz) kept the call stacks of every frame over 45 ms (tools/hitch_report.py). Shaders,
-// pipelines and the SD card had no part in the stutters of the first shot, the first weapon wheel, ...; two loops had:
+// The call stacks of every frame over 45 ms (runs 11 and 12, handheld, CPU 1326 MHz; tools/hitch_report.py) put the
+// stutters of play in the game's own thread, in a few loops. It has ~18 ms of work in a frame of 33, so ~12 ms more fit.
 //
-// - sub_82B5F0E8, ~80 ms each time the game opens a HUD or menu movie for the first time. Scaleform packs the glyphs of
-//   the movie's fonts into a texture (sub_82B60B18), and for each one compares every candidate place with every glyph
-//   placed so far. me1_rect_packer.h keeps the placed ones as a bitmap: the same places, found by looking at the place.
-// - sub_82302410, ~50 ms at each of Unreal's garbage collections (every 30 s, TimeBetweenPurgingPendingKillObjects, and
-//   whenever the game asks for one, which it does in a fight). Waiting for memory: me1_gc_mark.h.
+// - sub_82302CF0, Unreal's garbage collection, every 30 s (TimeBetweenPurgingPendingKillObjects) and whenever the game
+//   asks for one, which it does in a fight: 55 to 60 ms. me1_gc_mark.h: on several cores. (Run 12 had only prefetches
+//   and still one core: a quarter faster, not enough.)
+// - sub_82B5FE38, ~80 ms for each HUD or menu movie opened for the first time: Scaleform's search for a glyph's place in
+//   a font texture. me1_rect_packer.h. (Run 12: 13 to 17 ms.)
+// - sub_82210970, 30 ms: the next object of a class among all 64,000, when a script asks. me1_object_names.h.
+// - sub_82389648, 27 ms in one frame of a dialogue: the number of a name. me1_object_names.h.
 //
-// Both give what the game's own code gives; tools/tests/native_cpu runs that code (the PowerPC of the user's copy, in a
-// small interpreter) and these on the same data and compares.
+// All give what the game's own code gives; tools/tests/native_cpu runs that code (the PowerPC of the user's copy, in a
+// small interpreter) and this file on the same memory and compares.
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/platform.h>
 #include <rex/ppc.h>
 
 #include "me1_gc_mark.h"
+#include "me1_object_names.h"
 #include "me1_rect_packer.h"
 
+#if REX_PLATFORM_SWITCH
+#include "me/me_platform_compat.h"  // the priority and core helpers
+extern "C" void RexSwitchPerfNameThisThread(const char* name);
+#endif
+
 REXCVAR_DEFINE_BOOL(me1_native_gc, true, "ME1/CPU",
-                    "The reachability pass of the game's garbage collection natively, with prefetches; off = the "
-                    "game's own code")
+                    "The game's garbage collection natively and on several cores; off = the game's own code")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(me1_native_gc_helpers, 3, "ME1/CPU",
+                     "Threads that help the game's own with a garbage collection, one a core from core 1 on (0 to 3)")
+    .range(0, 3)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(me1_native_glyph_packer, true, "ME1/CPU",
                     "The search for a glyph's place in a font texture natively; off = the game's own code")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(me1_native_lookups, true, "ME1/CPU",
+                    "The game's searches for objects of a class and for names natively; off = the game's own code")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 REX_EXTERN(__imp__sub_82B5FE38);  // the packer's search
-REX_EXTERN(__imp__sub_82B5FCB0);  // a rectangle is placed: into the list, and the anchors under it are dropped
-REX_EXTERN(__imp__sub_82B5FD60);  // a new anchor
+REX_EXTERN(__imp__sub_82B5F1C0);  // its list of rectangles gets another size
+REX_EXTERN(__imp__sub_82B5F288);  // its list of anchors gets another size
+REX_EXTERN(__imp__sub_82B5F8D8);  // one anchor less
 REX_EXTERN(__imp__sub_82B60B18);  // the glyphs of one font texture
-REX_EXTERN(__imp__sub_82302410);  // the reachability pass
-REX_EXTERN(__imp__sub_82210368);  // TArray::Empty(slack)
+REX_EXTERN(__imp__sub_82302CF0);  // UObject::CollectGarbage
+REX_EXTERN(__imp__sub_823029B8);  // UObject::IncrementalPurgeGarbage
 REX_EXTERN(__imp__sub_82210A50);  // UClass::StaticClass
 REX_EXTERN(__imp__sub_82303830);  // UClass::AssembleReferenceTokenStream
+REX_EXTERN(__imp__sub_82248CC0);  // a TArray is emptied and its memory given back
+REX_EXTERN(__imp__sub_8230B728);  // UObject::ConditionalBeginDestroy
+REX_EXTERN(__imp__sub_822FE7B0);  // after a full purge
+REX_EXTERN(__imp__sub_82210970);  // the next object of a class
+REX_EXTERN(__imp__sub_82389648);  // FName::Init
 
 namespace {
 
@@ -55,7 +78,7 @@ void Store(uint8_t* base, uint32_t va, uint32_t v) {
 }
 
 // Calls a guest function with up to four integer arguments (r3 to r6); what it returns.
-uint32_t Call(PPCFunc* function, PPCContext& ctx, uint8_t* base, uint64_t a, uint64_t b = 0, uint64_t c = 0,
+uint32_t Call(PPCFunc* function, PPCContext& ctx, uint8_t* base, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
               uint64_t d = 0) {
   PPCRegister* const arguments[] = {&ctx.r3, &ctx.r4, &ctx.r5, &ctx.r6};
   const uint64_t values[] = {a, b, c, d};
@@ -79,7 +102,7 @@ class Frame {
   const uint32_t stack_;
 };
 
-// Guest function pointers looked up once: the garbage collection calls two virtuals of ~100,000 objects.
+// Guest function pointers looked up once.
 class Targets {
  public:
   PPCFunc* Get(uint32_t address) {
@@ -102,76 +125,80 @@ class Targets {
 
 // ---- the glyph packer ----
 
-std::mutex g_pack_mutex;  // the game loads movies on its game thread; should another ever do it, it gets the game's code
-me1::PackSearch g_pack;
-std::atomic<uint32_t> g_pack_searches{0};
+// The game opens movies on its game thread; should another thread ever do it at the same time, it gets the game's code.
+std::atomic_flag g_packing = ATOMIC_FLAG_INIT;
+me1::Packer g_packer;
+std::atomic<uint32_t> g_pack_searches{0}, g_pack_placed{0};
+
+struct PackHost {
+  PPCContext& ctx;
+  uint8_t* base;
+  uint32_t packer;
+  void GrowRects(uint32_t count) { Call(__imp__sub_82B5F1C0, ctx, base, packer + 16, count); }
+  void GrowAnchors(uint32_t count) { Call(__imp__sub_82B5F288, ctx, base, packer + 32, count); }
+  void DropLastAnchor() { Call(__imp__sub_82B5F8D8, ctx, base, packer + 32, 0); }
+};
 
 }  // namespace
 
-// bool FindPlace(packer, int* x, int* y, int width, int height) [sub_82B5FE38]. Packer: +0 the texture's description
-// (virtuals +20 width, +28 height), +20 / +24 the placed rectangles, +36 / +40 the anchors.
+// bool PlaceRect(packer, int* x, int* y, int width, int height) [sub_82B5FE38]. +0 of the packer: the texture's
+// description (virtuals +20 width, +28 height).
 REX_HOOK_RAW(sub_82B5FE38) {
-  std::unique_lock lock(g_pack_mutex, std::defer_lock);
-  if (!REXCVAR_GET(me1_native_glyph_packer) || !lock.try_lock()) {
+  if (!REXCVAR_GET(me1_native_glyph_packer) || g_packing.test_and_set(std::memory_order_acquire)) {
     __imp__sub_82B5FE38(ctx, base);
     return;
   }
   const uint32_t packer = ctx.r3.u32, out_x = ctx.r4.u32, out_y = ctx.r5.u32;
   const int32_t width = ctx.r6.s32, height = ctx.r7.s32;
-  const Frame frame(ctx, base, 208);
-
-  static Targets targets;
-  const auto size = [&](uint32_t offset) {
-    const uint32_t texture = Load(base, packer);
-    return int32_t(Call(targets.Get(Load(base, Load(base, texture) + offset)), ctx, base, texture));
-  };
-  const int32_t texture_width = size(20), texture_height = size(28);
-  g_pack.Sync(base + Load(base, packer + 20), Load(base, packer + 24), texture_width, texture_height);
-  g_pack_searches.fetch_add(1, std::memory_order_relaxed);
-
-  me1::PackRect r;
-  const bool found =
-      me1::PackFind(g_pack, base + Load(base, packer + 36), Load(base, packer + 40), width, height, r);
-  if (found) {
-    const uint32_t rect = frame.At(96), point = frame.At(80);
-    Store(base, rect, uint32_t(r.x1));
-    Store(base, rect + 4, uint32_t(r.x2));
-    Store(base, rect + 8, uint32_t(r.y1));
-    Store(base, rect + 12, uint32_t(r.y2));
-    Call(__imp__sub_82B5FCB0, ctx, base, packer, rect);
-    const auto anchor = [&](int32_t x, int32_t y) {
-      Store(base, point, uint32_t(x));
-      Store(base, point + 4, uint32_t(y));
-      Call(__imp__sub_82B5FD60, ctx, base, packer, point);
+  bool placed;
+  {
+    const Frame frame(ctx, base, 208);
+    static Targets targets;
+    const auto size = [&](uint32_t offset) {
+      const uint32_t texture = Load(base, packer);
+      return int32_t(Call(targets.Get(Load(base, Load(base, texture) + offset)), ctx, base, texture));
     };
-    anchor(r.x1, r.y2);
-    anchor(r.x2, r.y1);
-    Store(base, out_x, uint32_t(r.x1));
-    Store(base, out_y, uint32_t(r.y1));
+    const int32_t texture_width = size(20), texture_height = size(28);
+    int32_t x = 0, y = 0;
+    placed = g_packer.Place(base, packer, texture_width, texture_height, width, height, PackHost{ctx, base, packer}, x, y);
+    if (placed) {
+      Store(base, out_x, uint32_t(x));
+      Store(base, out_y, uint32_t(y));
+      g_pack_placed.fetch_add(1, std::memory_order_relaxed);
+    }
+    g_pack_searches.fetch_add(1, std::memory_order_relaxed);
   }
-  ctx.r3.u64 = found ? 1 : 0;
+  g_packing.clear(std::memory_order_release);
+  ctx.r3.u64 = placed ? 1 : 0;
 }
 
 // One font texture's glyphs: only timed.
 REX_HOOK_RAW(sub_82B60B18) {
-  const uint32_t before = g_pack_searches.load(std::memory_order_relaxed);
+  const uint32_t searches = g_pack_searches.load(std::memory_order_relaxed);
+  const uint32_t placed = g_pack_placed.load(std::memory_order_relaxed);
   const auto start = Clock::now();
   __imp__sub_82B60B18(ctx, base);
-  const uint32_t searches = g_pack_searches.load(std::memory_order_relaxed) - before;
-  if (searches) REXLOG_INFO("[glyphs] {} glyphs placed and drawn into a font texture in {:.1f} ms", searches, MsSince(start));
+  const uint32_t n = g_pack_searches.load(std::memory_order_relaxed) - searches;
+  if (n)
+    REXLOG_INFO("[glyphs] a font's {} glyphs drawn into textures in {:.1f} ms ({} searches for a place)",
+                g_pack_placed.load(std::memory_order_relaxed) - placed, MsSince(start), n);
 }
 
 // ---- the garbage collection ----
 
 namespace {
 
-constexpr uint32_t kObjects = 0x82EC12E0u;        // GObjObjects: the pointers, how many
+constexpr uint32_t kObjects = 0x82EC12E0u;         // GObjObjects: the pointers, how many
 constexpr uint32_t kFirstCollected = 0x82EAE9E8u;
-constexpr uint32_t kPermanentLow = 0x82EAE9F0u;   // and + 4 its end
-constexpr uint32_t kObjectsSeen = 0x82EAE950u;    // how many objects the last collection looked at
-
-constexpr uint32_t kPlainPendingKill = 0x822419B8u;  // UObject's virtual at +56: the flag
-constexpr uint32_t kNoReferences = 0x823621D0u;      // UObject's at +216: a return and nothing else
+constexpr uint32_t kPermanentPool = 0x82EAE9F0u;   // its two ends
+constexpr uint32_t kObjectsSeen = 0x82EAE950u;     // how many objects the last collection looked at
+constexpr uint32_t kObjectsPurged = 0x82EAE954u;   // and how many were deleted since
+constexpr uint32_t kCollecting = 0x82EAA088u;      // a collection is running
+constexpr uint32_t kPurging = 0x82EAE9D8u;         // the deletion of the last one's objects has begun
+constexpr uint32_t kToPurge = 0x82EAE9E0u;         // there are objects to delete
+constexpr uint32_t kBefore = 0x82E87454u, kAfter = 0x82E8742Cu;  // ten functions each, called around a collection
+constexpr uint32_t kListener = 0x82EAA0ACu;        // an object told (virtual +12) once the destruction has begun
+constexpr uint32_t kPurgeTime = 0x821BEA10u;       // the time argument of a purge without a limit
 
 struct GcHost {
   PPCContext& ctx;
@@ -185,56 +212,164 @@ struct GcHost {
 
   uint32_t ObjectList() const { return Load(base, kObjects); }
   uint32_t ObjectCount() const { return Load(base, kObjects + 4); }
-
   uint32_t PendingKill(uint32_t obj) {
-    const uint32_t target = Load(base, Load(base, obj) + 56);
-    if (target == kPlainPendingKill)
-      return (__builtin_bswap64(*reinterpret_cast<const uint64_t*>(base + obj + 8)) & me1::kGcPendingKill) != 0;
-    return Call(Functions().Get(target), ctx, base, obj);
+    return Call(Functions().Get(Load(base, Load(base, obj) + 56)), ctx, base, obj);
   }
   void BuildTokens(uint32_t cls) { Call(__imp__sub_82303830, ctx, base, cls); }
-  bool HasReferences(uint32_t obj) const { return Load(base, Load(base, obj) + 216) != kNoReferences; }
-  void AddReferences(uint32_t obj) {
+  void AddReferences(uint32_t obj, std::vector<uint32_t>& added) {
     Store(base, array + 12, obj);
     Call(Functions().Get(Load(base, Load(base, obj) + 216)), ctx, base, obj, array);
-  }
-  void TakeAdded(std::vector<uint32_t>& work) {
-    const uint32_t count = Load(base, array + 4);
-    if (!count) return;
-    const uint32_t list = Load(base, array);
-    for (uint32_t i = 0; i < count; ++i) work.push_back(Load(base, list + i * 4));
+    const uint32_t count = Load(base, array + 4), list = Load(base, array);
+    for (uint32_t i = 0; i < count; ++i) added.push_back(Load(base, list + i * 4));
     Store(base, array + 4, 0);
   }
 };
 
+me1::GcPass<GcHost> g_gc;
+
+// The helper threads: asleep but for the ~10 ms of a collection. Above the threads they share their cores with, because
+// the game's thread waits for them.
+class GcHelpers {
+ public:
+  void Wake() {
+    if (!started_) {
+      started_ = true;
+      for (int i = 1; i <= REXCVAR_GET(me1_native_gc_helpers); ++i) std::thread([this, i] { Loop(i); }).detach();
+    }
+    {
+      std::lock_guard lock(mutex_);
+      ++pass_;
+    }
+    wake_.notify_all();
+  }
+
+ private:
+  void Loop(int index) {
+#if REX_PLATFORM_SWITCH
+    RexSwitchPerfNameThisThread("gc helper");
+    (void)RexSwitchSetCurrentThreadPriorityOk(0x2B);
+    if (!RexSwitchPinCurrentThreadToCore(index)) return;  // not this process's core
+#endif
+    uint64_t seen = 0;
+    for (;;) {
+      {
+        std::unique_lock lock(mutex_);
+        wake_.wait(lock, [&] { return pass_ != seen; });
+        seen = pass_;
+      }
+      g_gc.Help(index);
+    }
+  }
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  uint64_t pass_ = 0;
+  bool started_ = false;  // the game's thread's
+};
+GcHelpers& Helpers() {
+  static GcHelpers* const helpers = new GcHelpers;  // never destroyed: the threads wait on it until the process ends
+  return *helpers;
+}
+
 }  // namespace
 
-// void PerformReachabilityAnalysis(TArray<UObject*>* array, EObjectFlags keep) [sub_82302410]. Its one caller empties
-// the array afterwards and then collects what is still marked unreachable.
-REX_HOOK_RAW(sub_82302410) {
+// void UObject::CollectGarbage(EObjectFlags keep, UBOOL full) [sub_82302CF0]
+REX_HOOK_RAW(sub_82302CF0) {
+  const auto start = Clock::now();
   if (!REXCVAR_GET(me1_native_gc)) {
-    const auto start = Clock::now();
-    __imp__sub_82302410(ctx, base);
-    REXLOG_INFO("[gc] the game's own reachability pass: {:.1f} ms", MsSince(start));
+    __imp__sub_82302CF0(ctx, base);
+    REXLOG_INFO("[gc] the game's own code: {:.1f} ms", MsSince(start));
     return;
   }
-  const auto start = Clock::now();
-  const uint32_t array = ctx.r3.u32;
-  const uint64_t keep = ctx.r4.u64;
-  const Frame frame(ctx, base, 240);
+  const uint64_t keep = ctx.r3.u64;
+  const bool full = ctx.r4.u32 != 0;
+  const Frame frame(ctx, base, 192);
+  const auto tell = [&](uint32_t list) {
+    for (uint32_t i = 0; i < 10; ++i)
+      if (const uint32_t function = Load(base, list + i * 4)) Call(GcHost::Functions().Get(function), ctx, base);
+  };
+  const auto purge = [&] {
+    const uint32_t bits = Load(base, kPurgeTime);
+    float seconds;
+    std::memcpy(&seconds, &bits, 4);
+    ctx.f1.f64 = double(seconds);
+    Call(__imp__sub_823029B8, ctx, base, 0);
+  };
 
-  Store(base, kObjectsSeen, 0);
-  Store(base, array + 12, 0);
-  Call(__imp__sub_82210368, ctx, base, array, 4, 8, Load(base, kObjects + 4) + 2);
+  tell(kBefore);
+  Store(base, kCollecting, 1);
+  if (Load(base, kPurging) || Load(base, kToPurge)) purge();  // what the collection before left
+
+  const uint32_t array = frame.At(96);
+  for (uint32_t i = 0; i < 16; i += 4) Store(base, array + i, 0);
   me1::GcGlobals globals;
-  globals.class_class = Call(__imp__sub_82210A50, ctx, base, 0);
+  globals.class_class = Call(__imp__sub_82210A50, ctx, base);
   globals.first = Load(base, kFirstCollected);
-  globals.permanent_low = Load(base, kPermanentLow);
-  globals.permanent_high = Load(base, kPermanentLow + 4);
+  globals.permanent_low = Load(base, kPermanentPool);
+  globals.permanent_high = Load(base, kPermanentPool + 4);
+  globals.keep = keep;
+  globals.plain_kill = 0x822419B8u;
+  globals.actor_kill = 0x8225C188u;
+  globals.component_kill = 0x8244C768u;
+  globals.no_references = 0x823621D0u;
   GcHost host{ctx, base, array};
-  me1::GcMark<GcHost> mark(base, globals, host);
-  const me1::GcCounts counts = mark.Run(keep);
+  static std::vector<uint32_t> unreachable;
+  const auto pass_start = Clock::now();
+  const me1::GcCounts counts = g_gc.Run(base, globals, host, unreachable, [] { Helpers().Wake(); });
+  const double pass_ms = MsSince(pass_start);
   Store(base, kObjectsSeen, counts.seen);
-  REXLOG_INFO("[gc] reachability {:.1f} ms: {} objects, {} followed ({} by the game's own code), {} references, {} cleared",
-              MsSince(start), counts.seen, counts.followed, counts.callbacks, counts.references, counts.cleared);
+  Call(__imp__sub_82248CC0, ctx, base, array);
+
+  for (const uint32_t obj : unreachable)
+    if (base[obj + me1::kGcFlagLostByte] & me1::kGcFlagLost) Call(__imp__sub_8230B728, ctx, base, obj);
+  if (const uint32_t listener = Load(base, kListener))
+    Call(GcHost::Functions().Get(Load(base, Load(base, listener) + 12)), ctx, base, listener);
+  Store(base, kToPurge, 1);
+  Store(base, kObjectsPurged, 0);
+  if (full) {
+    purge();
+    Call(__imp__sub_822FE7B0, ctx, base);
+  }
+  Store(base, kCollecting, 0);
+  tell(kAfter);
+  REXLOG_INFO("[gc] {:.1f} ms{}, {:.1f} of it finding {} unreachable of {} objects ({} threads; {} followed, {} by the "
+              "game's own code too; {} references, {} cleared)",
+              MsSince(start), full ? " with the deletion" : "", pass_ms, unreachable.size(), counts.seen, g_gc.Threads(),
+              counts.followed, counts.own_code, counts.references, counts.cleared);
+}
+
+// ---- lookups ----
+
+// void TObjectIterator::operator++ [sub_82210970]: +0 the class, +4 the index in GObjObjects. An object that a
+// collection found unreachable is passed over, and while 0x82EAC8CC is 0 one that is still being loaded.
+REX_HOOK_RAW(sub_82210970) {
+  if (!REXCVAR_GET(me1_native_lookups)) {
+    __imp__sub_82210970(ctx, base);
+    return;
+  }
+  const uint32_t iterator = ctx.r3.u32;
+  const uint64_t skip = (1ull << 33) | (Load(base, 0x82EAC8CCu) == 0 ? 1ull << 42 : 0);
+  Store(base, iterator + 4,
+        uint32_t(me1::NextObject(base, Load(base, kObjects), int32_t(Load(base, kObjects + 4)), Load(base, iterator), skip,
+                                 int32_t(Load(base, iterator + 4)))));
+}
+
+// void FName::Init(FName* out, const wchar_t* text, int number, EFindName find, UBOOL split) [sub_82389648]. `find`: 0
+// only look, 1 add when it is not there, 2 also take over the text's capitals.
+REX_HOOK_RAW(sub_82389648) {
+  static me1::NameLookup names;
+  constexpr uint32_t kReady = 0x82EC52B0u;
+  constexpr me1::NameLookup::Tables kTables{0x82E97C98u, 0x82E98098u};
+  if (REXCVAR_GET(me1_native_lookups) && ctx.r6.u32 != 2 && Load(base, kReady)) {
+    uint32_t number = ctx.r5.u32, entry = 0;
+    const auto answer = names.Find(base, kTables, ctx.r4.u32, ctx.r7.u32 == 1, number, entry);
+    const bool found = answer == me1::NameLookup::kFound;
+    if (found || (answer == me1::NameLookup::kNotFound && ctx.r6.u32 == 0)) {
+      const uint32_t out = ctx.r3.u32;
+      Store(base, out, found ? Load(base, entry) : 0);
+      Store(base, out + 4, found ? number : 0);
+      ctx.r3.u64 = 0;
+      return;
+    }
+  }
+  __imp__sub_82389648(ctx, base);
 }

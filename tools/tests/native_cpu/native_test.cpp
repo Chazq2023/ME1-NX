@@ -1,60 +1,90 @@
-// The native cores of app/me1_src/me1_native_cpu.cpp as a library for native_test.py.
-#include <chrono>
-#include <cstdio>
-
-#include "../../../app/me1_src/me1_gc_mark.h"
-#include "../../../app/me1_src/me1_rect_packer.h"
+// app/me1_src/me1_native_cpu.cpp itself, with stand-ins for the SDK (stub/), as a library for native_test.py. The game
+// functions it calls go to the interpreter there.
+#include "../../../app/me1_src/me1_native_cpu.cpp"
 
 namespace {
-// The guest addresses 0x40000000.. are one buffer.
-struct Host {
-  uint8_t* base;
-  uint32_t list, count, own_code;
-  std::vector<uint32_t> added;
-  uint32_t L(uint32_t a) const {
-    uint32_t v;
-    std::memcpy(&v, base + a, 4);
-    return __builtin_bswap32(v);
-  }
-  uint32_t ObjectList() const { return list; }
-  uint32_t ObjectCount() const { return count; }
-  uint32_t PendingKill(uint32_t obj) const { return (L(obj + 8) >> 29) & 1; }
-  void BuildTokens(uint32_t cls) {  // as the test's stand-in for sub_82303830: the "built" flag
-    const uint32_t v = __builtin_bswap32(L(cls + 12) | 0x1000);
-    std::memcpy(base + cls + 12, &v, 4);
-  }
-  bool HasReferences(uint32_t obj) const { return L(L(obj) + 216) == own_code; }
-  // The test's AddReferencedObjects: a counted list at +640.
-  void AddReferences(uint32_t obj) {
-    for (uint32_t i = 0, n = L(obj + 640); i < n; ++i) {
-      const uint32_t o = L(obj + 644 + i * 4), hi = L(o + 8);
-      if (!(hi & 2)) continue;
-      const uint32_t v = __builtin_bswap32(hi & ~2u);
-      std::memcpy(base + o + 8, &v, 4);
-      added.push_back(o);
-    }
-  }
-  void TakeAdded(std::vector<uint32_t>& work) {
-    work.insert(work.end(), added.begin(), added.end());
-    added.clear();
-  }
-};
-me1::PackSearch g_search;
+using GameCode = void (*)(uint32_t address, PPCContext* ctx);
+GameCode g_game = nullptr;
+
+template <uint32_t kAddress>
+void Fixed(PPCContext& ctx, uint8_t*) {
+  g_game(kAddress, &ctx);
+}
+// A pointer for any address: one function an entry.
+constexpr int kSlots = 128;
+uint32_t g_slot[kSlots];
+template <int I>
+void Slot(PPCContext& ctx, uint8_t*) {
+  g_game(g_slot[I], &ctx);
+}
+template <int... I>
+PPCFunc* SlotFunction(int i, std::integer_sequence<int, I...>) {
+  static PPCFunc* const functions[] = {Slot<I>...};
+  return functions[i];
+}
 }  // namespace
 
-extern "C" uint32_t gc_run(uint8_t* memory, uint32_t list, uint32_t count, uint32_t first, uint32_t low, uint32_t high,
-                           uint32_t cls, uint64_t keep, uint32_t own_code) {
-  Host host{memory - 0x40000000ull, list, count, own_code, {}};
-  me1::GcGlobals g{first, low, high, cls};
-  me1::GcMark<Host> mark(host.base, g, host);
-  return mark.Run(keep).seen;
+PPCFunc* rex::runtime::ResolveIndirectFunction(uint32_t address) {
+  for (int i = 0; i < kSlots; ++i) {
+    if (g_slot[i] == 0) g_slot[i] = address;
+    if (g_slot[i] == address) return SlotFunction(i, std::make_integer_sequence<int, kSlots>());
+  }
+  std::abort();
 }
 
-extern "C" int pack_find(const uint8_t* rects, uint32_t rect_count, const uint8_t* anchors, uint32_t anchor_count,
-                         int32_t tw, int32_t th, int32_t w, int32_t h, int32_t* out) {
-  me1::PackRect r;
-  g_search.Sync(rects, rect_count, tw, th);
-  if (!me1::PackFind(g_search, anchors, anchor_count, w, h, r)) return 0;
-  out[0] = r.x1, out[1] = r.x2, out[2] = r.y1, out[3] = r.y2;
-  return 1;
+#define GAME(address) \
+  extern "C" void __imp__sub_##address(PPCContext& ctx, uint8_t* base) { Fixed<0x##address##u>(ctx, base); }
+GAME(82B5FE38) GAME(82B5F1C0) GAME(82B5F288) GAME(82B5F8D8) GAME(82B60B18) GAME(82302CF0) GAME(823029B8) GAME(82210A50)
+GAME(82303830) GAME(82248CC0) GAME(8230B728) GAME(822FE7B0) GAME(82210970) GAME(82389648)
+
+extern "C" void set_game(GameCode f) { g_game = f; }
+extern "C" void set_helpers(int n) { me1_native_gc_helpers = n; }
+extern "C" int native(uint32_t address, uint8_t* base, PPCContext* ctx) {
+  switch (address) {
+    case 0x82B5FE38: sub_82B5FE38(*ctx, base); return 1;
+    case 0x82302CF0: sub_82302CF0(*ctx, base); return 1;
+    case 0x82210970: sub_82210970(*ctx, base); return 1;
+    case 0x82389648: sub_82389648(*ctx, base); return 1;
+  }
+  return 0;
+}
+extern "C" int gc_threads() { return g_gc.Threads(); }
+
+// The packer that remembers which sizes did not fit against one that never placed anything before, at every step, on
+// `cases` textures. The number of the first case that differs, or -1. (native_test.py compares single steps with the
+// game's code; the sizes that only fit again at one of the new corners are too rare for its interpreter.)
+#include <random>
+extern "C" int packer_memory(int first, int cases, int* no_room) {
+  constexpr uint32_t kPacker = 0x100, kRects = 0x200, kAnchors = 0x1000, kSize = 0x2000;  // 150 steps fit
+  struct Host {
+    uint8_t* base;
+    void GrowRects(uint32_t n) { Store(base, kPacker + 24, n), Store(base, kPacker + 28, n + 16); }
+    void GrowAnchors(uint32_t n) { Store(base, kPacker + 40, n), Store(base, kPacker + 44, n + 16); }
+    void DropLastAnchor() { Store(base, kPacker + 40, 0); }
+  };
+  for (int c = first; c < first + cases; ++c) {
+    std::mt19937 r(c);
+    const auto upto = [&](int n) { return 1 + int(r() % uint32_t(n)); };
+    const int width = 40 + r() % 100, height = 40 + r() % 100;
+    std::vector<uint8_t> one(kSize), two;
+    Store(one.data(), kPacker + 20, kRects), Store(one.data(), kPacker + 36, kAnchors), Store(one.data(), kPacker + 40, 1);
+    int sizes[12][2];
+    for (int i = 0; i < 12; ++i) {
+      sizes[i][0] = upto(i < 3 ? width : i < 6 ? 12 : 30);
+      sizes[i][1] = upto(i < 3 ? 12 : i < 6 ? height : 30);
+    }
+    me1::Packer old;
+    for (int step = 0; step < 150; ++step) {
+      const int* size = sizes[r() % 12];
+      two = one;
+      me1::Packer fresh;
+      int32_t x = 0, y = 0, fresh_x = 0, fresh_y = 0;
+      const bool placed = old.Place(one.data(), kPacker, width, height, size[0], size[1], Host{one.data()}, x, y);
+      const bool wanted =
+          fresh.Place(two.data(), kPacker, width, height, size[0], size[1], Host{two.data()}, fresh_x, fresh_y);
+      if (placed != wanted || x != fresh_x || y != fresh_y || one != two) return c;
+      *no_room += !placed;
+    }
+  }
+  return -1;
 }

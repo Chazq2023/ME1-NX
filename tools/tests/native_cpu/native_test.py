@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """The game's own PowerPC code against the native versions (app/me1_src/me1_native_cpu.cpp), on random data.
 
-  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 25]
+  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 15] [--only gc|packer|objects|names]
 
-The game's code comes from the user's own copy (out/default_image.bin, made by the codegen) and runs in ppcrun.py; the
-native cores are compiled for this computer. Compared: for the garbage collection every byte of the object heap after
-the pass; for the glyph packer the place of every rectangle, and that both find no room at the same time.
+The game's code comes from the user's own copy (out/default_image.bin, made by the codegen) and runs in ppcrun.py. The
+same start is laid out in two copies of the console's memory; in one the game's function runs, in the other the hook,
+compiled for this computer, whose calls of game functions run in the interpreter too. Then the two must be the same: the
+heap byte for byte, the game's variables, what was returned, and the order in which game functions with an effect outside
+the heap were called.
 """
-import argparse, ctypes, os, random, struct, subprocess, sys, tempfile, time
+import argparse, ctypes, mmap, os, random, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, '..', '..')]
 from ppc_mini import Image
@@ -15,179 +17,268 @@ from ppcrun import run
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--image', default=os.path.join(HERE, '../../../out/default_image.bin'))
-ap.add_argument('--seconds', type=float, default=25)
-ap.add_argument('--only', default='', help='packer or garbage')
+ap.add_argument('--seconds', type=float, default=15)
+ap.add_argument('--only', default='')
+ap.add_argument('--first', type=int, default=0, help='the first case (its random seed)')
 A = ap.parse_args()
 IMG = Image(A.image, 0x82000000)
-HEAP, SIZE = 0x40000000, 4 << 20
-OWN = 0x90000000   # the address of the test's AddReferencedObjects
+HEAP, SIZE, STACK, HOST = 0x40000000, 4 << 20, 0x70010000, 0x91000000   # HOST..: addresses of stand-in functions
+GLOBALS = (0x82E80000, 0x82ED0000)
+u32 = lambda v: v & 0xFFFFFFFF
+
+
+class Reg(ctypes.Union): _fields_ = [('u64', ctypes.c_uint64), ('f64', ctypes.c_double)]
+class Ctx(ctypes.Structure): _fields_ = [(n, Reg) for n in ('r1', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'f1')]
+GAME = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.POINTER(Ctx))
 
 
 class Mem:
-    def __init__(s): s.heap = bytearray(SIZE); s.other = {}
-    def load(s, a, n):
-        if HEAP <= a < HEAP + SIZE: return int.from_bytes(s.heap[a - HEAP:a - HEAP + n], 'big')
-        v = 0
-        for i in range(n):
-            x = a + i
-            b = s.other.get(x)
-            if b is None: b = IMG.byte(x) if 0x82000000 <= x < 0x82000000 + len(IMG.data) else 0
-            v = v << 8 | b
-        return v
-    def store(s, a, n, v):
-        b = (v & ((1 << 8 * n) - 1)).to_bytes(n, 'big')
-        if HEAP <= a < HEAP + SIZE: s.heap[a - HEAP:a - HEAP + n] = b
-        else:
-            for i, x in enumerate(b): s.other[a + i] = x
+    """The console's 4 GB, of which only what is touched exists."""
+    def __init__(s):
+        s.m = mmap.mmap(-1, 4 << 30); s.address = ctypes.addressof(ctypes.c_char.from_buffer(s.m))
+    def begin(s):
+        s.m[HEAP:HEAP + SIZE] = bytes(SIZE); s.m[STACK - 0x10000:STACK + 0x1000] = bytes(0x11000)
+        s.m[GLOBALS[0]:GLOBALS[1]] = IMG.data[GLOBALS[0] - 0x82000000:GLOBALS[1] - 0x82000000]
+        if s.m[0x82000000:0x82000004] != IMG.data[:4]: s.m[0x82000000:0x82000000 + len(IMG.data)] = IMG.data
+        s.calls = []; s.top = HEAP + 0x100
+    def load(s, a, n): return int.from_bytes(s.m[a:a + n], 'big')
+    def store(s, a, n, v): s.m[a:a + n] = (v & ((1 << 8 * n) - 1)).to_bytes(n, 'big')
+    def w(s, a, v): s.store(a, 4, v)
+    def r(s, a): return s.load(a, 4)
+    def alloc(s, n, align=16):
+        s.top = (s.top + align - 1) & ~(align - 1); a = s.top; s.top += n
+        assert s.top < HEAP + SIZE, 'heap'; return a
+
+
+ONE, TWO = Mem(), Mem()
+
+
+def compare(lib, address, args, stubs, what, limit=3_000_000, outside=(), tidy=lambda m: None):
+    """Runs the function both ways on ONE and TWO (laid out the same) and compares them."""
+    regs = [0] * 32; regs[1] = STACK; regs[13] = 0x70020000
+    for i, v in enumerate(args): regs[3 + i] = v
+    a, _ = run(IMG, address, (), ONE, limit, (), {k: (lambda g, f, m, k=k, v=v: v(g, f, m)) for k, v in stubs.items()}, regs)
+    ctx = Ctx(); ctx.r1.u64 = STACK
+    for i, v in enumerate(args): getattr(ctx, 'r%d' % (3 + i)).u64 = v & (2**64 - 1)
+    failed = []
+    def game(addr, c):
+        try:
+            c = c.contents; g = [0] * 32; g[1] = c.r1.u64; g[13] = 0x70020000
+            for i in range(3, 11): g[i] = getattr(c, 'r%d' % i).u64
+            f = [0.0] * 32; f[1] = c.f1.f64
+            if addr in stubs: stubs[addr](g, f, TWO)
+            else: run(IMG, addr, (), TWO, limit, (), stubs, g)
+            for i in range(3, 11): getattr(c, 'r%d' % i).u64 = g[i] & (2**64 - 1)
+        except BaseException as e: failed.append(e)
+    cb = GAME(game); lib.set_game(cb)
+    assert lib.native(address, TWO.address, ctypes.byref(ctx))
+    if failed: raise failed[0]
+    assert ctx.r1.u64 == STACK, 'stack pointer'
+    assert ONE.calls == TWO.calls, (what, 'calls', ONE.calls[:9], TWO.calls[:9])
+    tidy(ONE); tidy(TWO)
+    for lo, hi in ((HEAP, HEAP + SIZE), GLOBALS):
+        x, y = bytearray(ONE.m[lo:hi]), bytearray(TWO.m[lo:hi])
+        for o in outside:
+            if lo <= o < hi: x[o - lo:o - lo + 4] = y[o - lo:o - lo + 4]
+        if x != y:
+            d = [lo + i for i in range(hi - lo) if x[i] != y[i]]
+            if d: raise SystemExit(f'{what}: {len(d)} bytes differ, the first at {d[0]:08X}: {x[d[0]-lo]:02X} {y[d[0]-lo]:02X}')
+    return a, ctx.r3.u64
+
+
+def both(layout):
+    """The same layout in both memories."""
+    state = random.getstate(); ONE.begin(); a = layout(ONE); random.setstate(state); TWO.begin(); b = layout(TWO)
+    assert a == b; return a
+
+
+def heap_stubs():
+    def realloc(g, f, m):   # sub_822100F8(pointer, bytes, align), outside the compared heap
+        m.big = getattr(m, 'big', 0x60000000); new = m.big; m.big += (u32(g[4]) + 64) & ~15
+        if g[3] and g[4]: n = min(u32(g[4]), 65536); m.m[new:new + n] = m.m[u32(g[3]):u32(g[3]) + n]
+        g[3] = new if g[4] else 0
+    return {0x822100F8: realloc, 0x82210150: lambda g, f, m: None}
 
 
 def gc_case(rnd, lib):
-    m = Mem(); top = [HEAP + 0x100]
-    def alloc(n, align=16):
-        top[0] = (top[0] + align - 1) & ~(align - 1); a = top[0]; top[0] += n; return a
-    w = lambda a, v: m.store(a, 4, v)
-    base_vt, own_vt = alloc(256), alloc(256)
-    for vt, t in ((base_vt, 0x823621D0), (own_vt, OWN)): w(vt + 56, 0x822419B8); w(vt + 216, t)
-    n_cls, n_obj = rnd.randint(2, 8), rnd.randint(20, 160)
-    classes = [alloc(400) for _ in range(n_cls)]
-    objs = [alloc(rnd.choice((700, 704, 720))) for _ in range(n_obj)]
-    every = classes + objs; rnd.shuffle(every)
-    pick = lambda: rnd.choice(every) if rnd.random() < 0.7 else 0
-    def fill_array(at, n):
-        d = alloc(4 * n + 4, 4); w(at, d); w(at + 4, n)
-        for i in range(n): w(d + 4 * i, pick())
-    # A class's token stream: (type, offset, return count), as Unreal builds it. Layout of an object: 64..640.
-    layouts = []
-    for c in classes:
-        toks, fields, off = [], [], 64
-        for _ in range(rnd.randint(0, 9)):
-            k = rnd.choice((1, 1, 1, 2, 3, 3, 4, 4, 5, 7))
-            if k in (1, 2): toks.append((k, off, 0)); fields.append((k, off)); off += rnd.choice((4, 8, 60))
-            elif k == 7: toks.append((k, off, 0)); fields.append((k, off)); off += 12
-            elif k == 3: toks.append((k, off, 0)); fields.append((k, off)); off += 12
-            elif k == 5:
-                stride, cnt = 8, rnd.randint(1, 4)
-                toks += [(5, 0, 0), stride, cnt, (1, off, 1)]
-                fields.append((5, off, stride, cnt)); off += stride * cnt
-            else:
-                stride = 24; inner = rnd.choice(('one', 'nested'))
-                if inner == 'one':   # {object, array of objects}
-                    toks += [(4, off, 0), stride, ('skip', 3, 0), (1, 0, 0), (3, 4, 1)]
-                else:                # {object, array of {object}}
-                    toks += [(4, off, 0), stride, ('skip', 6, 1), (1, 0, 0), (4, 4, 0), 8, ('skip', 2, 0), (1, 4, 2)]
-                fields.append((4, off, stride, inner)); off += 12
-            if off > 560: break
-        toks.append((6, 0, 0))
-        t = alloc(4 * len(toks) + 4, 4)
-        for i, k in enumerate(toks):
-            if isinstance(k, int): v = k
-            elif k[0] == 'skip': v = k[2] << 24 | k[1]   # from this word to after the array; levels its last token leaves besides this one
-            else: v = k[2] << 24 | k[0] << 16 | k[1]
-            w(t + 4 * i, v)
-        w(c + 352, t); w(c + 356, len(toks)); layouts.append(fields)
-    none = alloc(8); w(none, 6 << 16)
-    for c in classes:   # classes are objects of the class of classes, which has no references of its own
-        w(c, base_vt); w(c + 52, classes[0])
-    layouts[0] = []; w(classes[0] + 352, none)
-    for o in objs:
-        ci = rnd.randrange(n_cls); own = rnd.random() < 0.2
-        w(o, own_vt if own else base_vt); w(o + 52, classes[ci])
-        for fl in layouts[ci]:
-            k, at = fl[0], o + fl[1]
-            if k in (1, 2): w(at, pick())
-            elif k == 7: w(at, pick()); w(at + 4, 0x1234); w(at + 8, 0x77)
-            elif k == 3: fill_array(at, rnd.choice((0, 0, 1, 5, 40)))
-            elif k == 5:
-                for i in range(fl[3]): w(at + i * fl[2], pick())
-            else:
-                n = rnd.choice((0, 1, 3)); d = alloc(fl[2] * n + 4, 4); w(at, d); w(at + 4, n)
-                for i in range(n):
-                    e = d + i * fl[2]; w(e, pick())
-                    if fl[3] == 'one': fill_array(e + 4, rnd.choice((0, 2)))
-                    else:
-                        q = rnd.choice((0, 0, 2)); dd = alloc(8 * q + 4, 4); w(e + 4, dd); w(e + 8, q)
-                        for j in range(q): w(dd + 8 * j + 4, pick())
-        if own:
-            n = rnd.randint(0, 6); w(o + 640, n)
-            for i in range(n): w(o + 644 + 4 * i, rnd.choice(every))
-    keep = rnd.choice((0, 1 << 5, 0xFFFFFFFFFFFFFFFF))
-    for o in every:
-        f = rnd.getrandbits(8) & ~(1 << 5)
-        if rnd.random() < 0.06: f |= 1 << 14
-        if rnd.random() < 0.06: f |= 1 << 5
-        if rnd.random() < 0.15: f |= 1 << 61
-        if rnd.random() < 0.5: f |= 1 << 12
-        m.store(o + 8, 8, f)
-    holes = [0] * rnd.randint(0, 5); ls = every + holes; rnd.shuffle(ls)
-    glist = alloc(4 * len(ls), 4)
-    for i, o in enumerate(ls): w(glist + 4 * i, o)
-    first = rnd.randint(0, 3)
-    low, high = (min(objs), min(objs) + 2000) if rnd.random() < 0.5 else (0, 0)
-    # those before the first and in the permanent pool are never marked, so they stay as they are
-    G = lambda a, v: m.store(a, 4, v)
-    G(0x82EC12E0, glist); G(0x82EC12E4, len(ls)); G(0x82EAE9E8, first); G(0x82EAE9F0, low); G(0x82EAE9F4, high)
-    before = bytes(m.heap)
-    array = 0x70030000
-    scratch = [0x70100000]
-    def realloc(g, f, mem):  # sub_822100F8(pointer, bytes, align)
-        new = scratch[0]; scratch[0] += (g[4] & 0xFFFFFFFF) + 64
-        if g[3]:
-            for i in range(0, min(g[4] & 0xFFFFFFFF, 8192), 4): mem.store(new + i, 4, mem.load((g[3] & 0xFFFFFFFF) + i, 4))
-        g[3] = new
-    def own_code(g, f, mem):
-        o, arr = g[3] & 0xFFFFFFFF, g[4] & 0xFFFFFFFF
-        for i in range(mem.load(o + 640, 4)):
-            t = mem.load(o + 644 + 4 * i, 4); h = mem.load(t + 8, 4)
+    OWN, KILL = HOST, HOST + 16
+    random.seed(rnd.random())
+    def layout(m):
+        r = random; w = m.w
+        vts = []
+        for kill, refs in ((0x822419B8, 0x823621D0), (0x822419B8, OWN), (0x8225C188, 0x823621D0), (0x8244C768, 0x823621D0), (KILL, 0x823621D0)):
+            v = m.alloc(256); w(v + 40, HOST + 64); w(v + 56, kill); w(v + 216, refs); vts.append(v)
+        n_cls, n_obj = r.randint(2, 9), r.choice((r.randint(20, 160), r.randint(20, 160), 900))
+        classes = [m.alloc(400) for _ in range(n_cls)]; objs = [m.alloc(r.choice((700, 704, 720))) for _ in range(n_obj)]
+        every = classes + objs; r.shuffle(every)
+        pick = lambda: r.choice(every) if r.random() < 0.6 else 0
+        def fill_array(at, n):
+            d = m.alloc(4 * n + 4, 4); w(at, d); w(at + 4, n)
+            for i in range(n): w(d + 4 * i, pick())
+        layouts = []
+        for c in classes:   # the token stream, as Unreal builds it: (type, offset, levels left), sizes, skips
+            toks, fields, off = [], [], 140
+            for _ in range(r.randint(0, 9)):
+                k = r.choice((1, 1, 1, 2, 3, 3, 4, 4, 5, 7))
+                if k in (1, 2): toks.append((k, off, 0)); fields.append((k, off)); off += r.choice((4, 8, 60))
+                elif k in (3, 7): toks.append((k, off, 0)); fields.append((k, off)); off += 12
+                elif k == 5:
+                    cnt = r.randint(1, 4); toks += [(5, 0, 0), 8, cnt, (1, off, 1)]; fields.append((5, off, 8, cnt)); off += 8 * cnt
+                elif r.random() < 0.5:   # an array of {object, array of objects}
+                    toks += [(4, off, 0), 24, ('skip', 3, 0), (1, 0, 0), (3, 4, 1)]; fields.append((4, off, 24, 'one')); off += 12
+                else:                    # an array of {object, array of {object}}
+                    toks += [(4, off, 0), 24, ('skip', 6, 1), (1, 0, 0), (4, 4, 0), 8, ('skip', 2, 0), (1, 4, 2)]
+                    fields.append((4, off, 24, 'nested')); off += 12
+                if off > 560: break
+            toks.append((6, 0, 0)); t = m.alloc(4 * len(toks) + 4, 4)
+            for i, k in enumerate(toks):
+                w(t + 4 * i, k if isinstance(k, int) else k[2] << 24 | k[1] if k[0] == 'skip' else k[2] << 24 | k[0] << 16 | k[1])
+            w(c + 352, t); layouts.append(fields)
+        none = m.alloc(8); w(none, 6 << 16); layouts[0] = []; w(classes[0] + 352, none)
+        for c in classes: w(c, vts[0]); w(c + 52, classes[0]); w(c + 4, 5)
+        for at_, o in enumerate(objs):
+            ci = r.randrange(n_cls); v = r.choice((0, 0, 0, 0, 1, 2, 2, 3, 3, 4)); own = v == 1
+            w(o, vts[v]); w(o + 4, r.choice((7, 7, 7, -1))); w(o + 52, classes[ci])
+            if v == 2: w(o + 132, r.choice((0, 0, 0x10000000)))
+            if v == 3: w(o + 68, r.choice(objs[:at_] + [0]))   # its owner: never in a circle, the game's code would not end
+            for fl in layouts[ci]:
+                k, at = fl[0], o + fl[1]
+                if k in (1, 2): w(at, pick())
+                elif k == 7: w(at, pick()); w(at + 4, 0x1234); w(at + 8, 0x77)
+                elif k == 3: fill_array(at, r.choice((0, 0, 1, 5, 40)))
+                elif k == 5:
+                    for i in range(fl[3]): w(at + i * fl[2], pick())
+                else:
+                    n = r.choice((0, 1, 3)); d = m.alloc(fl[2] * n + 4, 4); w(at, d); w(at + 4, n)
+                    for i in range(n):
+                        e = d + i * fl[2]; w(e, pick())
+                        if fl[3] == 'one': fill_array(e + 4, r.choice((0, 2)))
+                        else:
+                            q = r.choice((0, 0, 2)); dd = m.alloc(8 * q + 4, 4); w(e + 4, dd); w(e + 8, q)
+                            for j in range(q): w(dd + 8 * j + 4, pick())
+            if own:
+                n = r.randint(0, 6); w(o + 640, n)
+                for i in range(n): w(o + 644 + 4 * i, r.choice(every))
+        keep = r.choice((0, 1 << 5, 1 << 58, 0xFFFFFFFFFFFFFFFF))
+        for o in every:
+            f = r.getrandbits(8) & ~(1 << 5)
+            for p, b in ((0.06, 14), (0.06, 5), (0.06, 58), (0.12, 61), (0.5, 12), (0.1, 15)):
+                if r.random() < p: f |= 1 << b
+            m.store(o + 8, 8, f)
+        ls = every + [0] * r.randint(0, 5); r.shuffle(ls); glist = m.alloc(4 * len(ls) + 64, 4)
+        for i, o in enumerate(ls): w(glist + 4 * i, o)
+        low, high = (min(objs), min(objs) + 2000) if r.random() < 0.5 else (0, 0)
+        for a, v in ((0x82EC12E0, glist), (0x82EC12E4, len(ls)), (0x82EAE9E8, r.randint(0, 3)), (0x82EAE9F0, low), (0x82EAE9F4, high),
+                     (0x82EAE9D8, r.choice((0, 0, 1))), (0x82EAE9E0, r.choice((0, 0, 1))), (0x82EAA0AC, r.choice((0, objs[0]))), (0x82EAE954, 77)): w(a, v)
+        w(vts[0] + 12, HOST + 80); [w(v + 12, HOST + 80) for v in vts]
+        for i in range(10):
+            w(0x82E87454 + 4 * i, r.choice((0, HOST + 96 + 4 * i))); w(0x82E8742C + 4 * i, r.choice((0, HOST + 160 + 4 * i)))
+        return keep, classes[0], r.choice((0, 0, 1)), len(every), every
+    keep, class0, full, n, every = both(layout)
+    def own_code(g, f, m):   # an AddReferencedObjects: adds through the game's own helper
+        o, arr = u32(g[3]), u32(g[4]); assert m.r(arr + 12) == o
+        for i in range(m.r(o + 640)):
+            t = m.r(o + 644 + 4 * i); h = m.r(t + 8)
             if h & 2:
-                mem.store(t + 8, 4, h & ~2); mem.store(0x70040000, 4, t); g[3], g[4] = arr, 0x70040000
-                sub = list(g); run(IMG, 0x824BF0C0, (), mem, 4000, (), calls, sub)
-    def build(g, f, mem): a = (g[3] & 0xFFFFFFFF) + 12; mem.store(a, 4, mem.load(a, 4) | 0x1000)
-    calls = {0x822100F8: realloc, 0x82210A50: lambda g, f, mem: g.__setitem__(3, classes[0]), 0x82303830: build,
-             OWN: own_code, 0x82210150: lambda g, f, mem: None}
-    for a in range(array, array + 16, 4): m.store(a, 4, 0)
-    run(IMG, 0x82302410, (array, keep), m, 600_000, (), calls)
-    mine = (ctypes.c_uint8 * SIZE).from_buffer_copy(before)
-    seen = lib.gc_run(mine, glist, len(ls), first, low, high, classes[0], keep, OWN)
-    mine = bytes(mine)
-    if mine != bytes(m.heap):
-        d = [i for i in range(SIZE) if mine[i] != m.heap[i]]
-        raise SystemExit(f'garbage collection: {len(d)} bytes differ, the first at {HEAP + d[0]:08X}')
-    assert seen == m.load(0x82EAE950, 4), ('objects seen', seen, m.load(0x82EAE950, 4))
-    marked = sum(1 for o in every if m.load(o + 8, 8) >> 33 & 1)
-    return len(every), marked, before != mine
+                m.w(t + 8, h & ~2); m.w(0x70040000, t); sub = list(g); sub[3], sub[4] = arr, 0x70040000
+                run(IMG, 0x824BF0C0, (), m, 4000, (), stubs, sub)
+    def build(g, f, m): a = u32(g[3]) + 12; assert m.r(a) & 0x1000 == 0; m.w(a, m.r(a) | 0x1000)
+    note = lambda name: lambda g, f, m: m.calls.append((name, u32(g[3])))
+    stubs = {**heap_stubs(), 0x82210A50: lambda g, f, m: g.__setitem__(3, class0), 0x82303830: build, OWN: own_code,
+             KILL: lambda g, f, m: g.__setitem__(3, int(m.r(u32(g[3]) + 640) & 1 or m.r(u32(g[3]) + 8) >> 29 & 1)),
+             HOST + 64: note('destroy'), HOST + 80: note('listener'), 0x822FE7B0: lambda g, f, m: m.calls.append(('after full',)),
+             0x823029B8: lambda g, f, m: m.calls.append(('purge', u32(g[3]), f[1], m.r(0x82EAA088), m.r(0x82EAE9E0))),
+             0x828113C0: lambda g, f, m: None}
+    for i in range(10):
+        for b in (96, 160): stubs[HOST + b + 4 * i] = lambda g, f, m, k=(b, i): m.calls.append(k + (m.r(0x82EAA088),))
+    lib.set_helpers(3)
+    compare(lib, 0x82302CF0, (keep, full), stubs, 'garbage collection')
+    return n, sum(ONE.load(o + 8, 8) >> 33 & 1 for o in every), sum(c[0] == 'destroy' for c in ONE.calls), lib.gc_threads() > 1
 
 
 def pack_case(rnd, lib):
-    m = Mem(); P, RECTS, ANCH, VT, TEX = HEAP + 0x100, HEAP + 0x10000, HEAP + 0x80000, HEAP + 0x200, HEAP + 0x300
-    tw, th = rnd.choice(((64, 64), (128, 64), (200, 130), (256, 256)))
-    w = lambda a, v: m.store(a, 4, v)
-    w(P, TEX); w(TEX, VT); w(VT + 20, 0x90000010); w(VT + 28, 0x90000020)
-    w(P + 20, RECTS); w(P + 24, 0); w(P + 28, 9999); w(P + 36, ANCH); w(P + 40, 1); w(P + 44, 9999)
-    w(ANCH, 0); w(ANCH + 4, 0)
-    # The two lists are given their room beforehand, so growing one is only its new count.
-    grow = lambda g, f, mem: mem.store((g[3] & 0xFFFFFFFF) + 8, 4, g[4])
-    def move(g, f, mem):   # memmove
-        d, s, n = (g[i] & 0xFFFFFFFF for i in (3, 4, 5)); b = bytes(mem.heap[s - HEAP:s - HEAP + n]); mem.heap[d - HEAP:d - HEAP + n] = b
-    calls = {0x90000010: lambda g, f, mem: g.__setitem__(3, tw), 0x90000020: lambda g, f, mem: g.__setitem__(3, th),
-             0x82B5F1C0: grow, 0x82B5F288: grow, 0x82AC5400: move}
-    big = rnd.choice((12, 24, 60)); placed = full = 0; out = (ctypes.c_int32 * 4)()
-    for _ in range(rnd.randint(10, 90)):
-        gw, gh = rnd.randint(0 if rnd.random() < 0.1 else 1, big), rnd.randint(0 if rnd.random() < 0.1 else 1, big)
-        nr, na = m.load(P + 24, 4), m.load(P + 40, 4)
-        rects, anch = bytes(m.heap[0x10000:0x10000 + 16 * nr]), bytes(m.heap[0x80000:0x80000 + 8 * na])
-        mine = lib.pack_find(rects, nr, anch, na, tw, th, gw, gh, out)
-        r3, _ = run(IMG, 0x82B5FE38, (P, HEAP + 0x400, HEAP + 0x404, gw, gh), m, 50_000_000, (), calls)
-        assert (r3 & 0xFF) == mine, ('found', r3, mine)
-        if mine:
-            x, y = m.load(HEAP + 0x400, 4), m.load(HEAP + 0x404, 4)
-            assert (x, y) == (out[0], out[2]), ('place', (x, y), tuple(out))
-            q = tuple(m.load(RECTS + 16 * nr + 4 * i, 4) for i in range(4))
-            assert q == tuple(out), ('rectangle', q, tuple(out))
-            placed += 1
-        else: full += 1
-        if not mine and rnd.random() < 0.3:   # the next texture: both lists begin again
-            w(P + 24, 0); w(P + 40, 1); w(ANCH, 0); w(ANCH + 4, 0)
+    P, RECTS, ANCH, VT, TEX, OUT = HEAP + 0x100, HEAP + 0x10000, HEAP + 0x80000, HEAP + 0x200, HEAP + 0x300, HEAP + 0x400
+    tw, th = rnd.choice(((64, 64), (64, 64), (70, 100), (128, 64), (200, 130)))
+    room = rnd.choice((5, 9999))
+    for m in (ONE, TWO):
+        m.begin(); w = m.w; w(P, TEX); w(TEX, VT); w(VT + 20, HOST); w(VT + 28, HOST + 16)
+        w(P + 20, RECTS); w(P + 24, 0); w(P + 28, room); w(P + 36, ANCH); w(P + 40, 1); w(P + 44, room)
+    def grow(at):   # the game's own resize; only where the memory comes from is left out: a list stays where it is
+        def f_(g, f, m): m.w(u32(g[3]) + 12, max(u32(g[4]), 8)); m.w(u32(g[3]) + 4, at)
+        return f_
+    def free(g, f, m): m.m[ANCH:ANCH + 0x10000] = bytes(0x10000)   # what freed memory holds is not compared
+    def move(g, f, m): d, s_, n = (u32(g[i]) for i in (3, 4, 5)); m.m[d:d + n] = bytes(m.m[s_:s_ + n])
+    stubs = {HOST: lambda g, f, m: g.__setitem__(3, tw), HOST + 16: lambda g, f, m: g.__setitem__(3, th),
+             0x82B65AC0: grow(RECTS), 0x82B74BD8: grow(ANCH), 0x82AC5400: move, 0x82B50420: free}
+    def tidy(m):   # behind a list's last entry is whatever was moved away from there
+        n = m.r(P + 40); m.m[ANCH + 8 * n:ANCH + 0x10000] = bytes(0x10000 - 8 * n)
+    # A font asks for the same few sizes again and again, long after the first did not fit: tall, wide, small ones.
+    side = lambda: rnd.randint(1, rnd.choice((6, 16, 30, 60)))
+    sizes = [(side(), side()) for _ in range(rnd.randint(4, 14))] + [(rnd.randint(0, 9), rnd.randint(0, 9))]
+    sizes += [(rnd.randint(tw * 6 // 10, tw), rnd.randint(2, 12)) for _ in range(3)] + [(rnd.randint(2, 12), rnd.randint(th * 6 // 10, th)) for _ in range(3)]
+    placed = full = 0
+    for _ in range(rnd.randint(10, 120)):
+        gw, gh = rnd.choice(sizes)
+        # how much room a list has may differ (the game gives some back, the hook does not): not part of the comparison
+        a, b = compare(lib, 0x82B5FE38, (P, OUT, OUT + 4, gw, gh), stubs, 'packer', outside=(P + 28, P + 44), tidy=tidy)
+        assert a & 0xFF == b & 0xFF, ('placed', a, b)
+        placed += b & 1; full += not b & 1
+        if not b & 1 and rnd.random() < 0.02:
+            for m in (ONE, TWO): m.w(P + 24, 0); m.w(P + 40, 1); m.w(ANCH, 0); m.w(ANCH + 4, 0)
     return placed, full
+
+
+def objects_case(rnd, lib):
+    random.seed(rnd.random())
+    def layout(m):
+        r = random; classes = [m.alloc(80) for _ in range(12)]
+        for i, c in enumerate(classes): m.w(c + 60, r.choice(classes[:i]) if i and r.random() < 0.8 else 0)
+        n = r.randint(0, 200); objs = [m.alloc(64) if r.random() < 0.95 else 0 for _ in range(n)]
+        for o in objs:
+            if o:
+                m.w(o + 52, r.choice(classes + [0])); f = r.getrandbits(8)
+                for p, b in ((0.2, 33), (0.2, 42), (0.2, 32), (0.2, 61)): f |= (r.random() < p) << b
+                m.store(o + 8, 8, f)
+        ls = m.alloc(4 * n + 4)
+        for i, o in enumerate(objs): m.w(ls + 4 * i, o)
+        m.w(0x82EC12E0, ls); m.w(0x82EC12E4, n); m.w(0x82EAC8CC, r.choice((0, 1)))
+        it = m.alloc(16); m.w(it, r.choice(classes + [0])); m.w(it + 4, -1); return it, n
+    it, n = both(layout); found = 0
+    while True:
+        compare(lib, 0x82210970, (it,), {}, 'objects')
+        if ONE.r(it + 4) >= n and ONE.r(it + 4) < 1 << 31: break
+        found += 1
+    return n, found
+
+
+WORDS = 'Bone Weapon None Human_Male BioPawn x X_ _5 a_0 a_01 A_1 a_123456789 a_1234567890 12 Root\u00e9 root\u00c9 \u0153uvre \u00ff \u0178 b__7 Long' .split()
+def names_case(rnd, lib):
+    text = lambda: rnd.choice(WORDS) + rnd.choice(('', '', '_%d' % rnd.randint(0, 30), rnd.choice('abC'), 'L' * rnd.choice((1, 100, 130))))
+    def put(m, a, t):
+        for i, c in enumerate(t + '\0'): m.store(a + 2 * i, 2, ord(c))
+    for m in (ONE, TWO):
+        m.begin(); m.w(0x82EC52B0, 1); m.m[0x82E98098:0x82E98098 + 16384] = bytes(16384)
+        t = []   # the usual table of CRC-32
+        for i in range(256):
+            c = i << 24
+            for _ in range(8): c = u32(c << 1 ^ (0x04C11DB7 if c >> 31 else 0))
+            t.append(c)
+        for i, c in enumerate(t): m.w(0x82E97C98 + 4 * i, c)
+    def make(g, f, m):   # sub_8238D748: a new entry, the first of its chain
+        s_ = u32(g[3]); n = 0
+        while m.load(s_ + 2 * n, 2): n += 1
+        e = m.alloc(18 + 2 * n); m.w(e, g[4]); m.w(e + 12, g[6]); m.m[e + 16:e + 18 + 2 * n] = m.m[s_:s_ + 2 * n + 2]; g[3] = e
+    count = {id(ONE): 0, id(TWO): 0}
+    def index(g, f, m): g[3] = count[id(m)]; count[id(m)] += 1
+    names = HEAP + 0x300000
+    stubs = {**heap_stubs(), 0x8238D748: make, 0x823894D8: lambda g, f, m: None, 0x82210298: index}
+    for m in (ONE, TWO): m.w(0x82EC2608, names)
+    done = 0
+    for _ in range(120):
+        t = text(); args = (HEAP + 0x3F0000, HEAP + 0x3F0010, rnd.choice((0, 0, 0, 5)), rnd.choice((0, 1, 1, 2)), rnd.choice((0, 1, 1)))
+        for m in (ONE, TWO): put(m, HEAP + 0x3F0010, t)
+        compare(lib, 0x82389648, args, stubs, 'names %r' % t); done += 1
+    return done, count[id(ONE)]
 
 
 def main():
@@ -195,17 +286,24 @@ def main():
         so = os.path.join(t, 'native.dylib')
         sdk = subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True).stdout.strip() if sys.platform == 'darwin' else ''
         inc = ['-isysroot', sdk, '-isystem', sdk + '/usr/include/c++/v1'] if sdk else []
-        subprocess.run(['c++', *inc, '-std=c++20', '-O2', '-Wall', '-shared', '-fPIC', '-o', so, os.path.join(HERE, 'native_test.cpp')], check=True)
-        lib = ctypes.CDLL(so); lib.gc_run.argtypes = [ctypes.c_void_p] + [ctypes.c_uint32] * 6 + [ctypes.c_uint64, ctypes.c_uint32]
-        lib.gc_run.restype = ctypes.c_uint32
-        for name, case in (('packer', pack_case), ('garbage collection', gc_case)):
-            if not name.startswith(A.only): continue
-            end, seed, tot = time.time() + A.seconds, 0, [0, 0]
+        subprocess.run(['c++', *inc, '-I', os.path.join(HERE, 'stub'), '-std=c++20', '-O2', '-Wall', '-shared', '-fPIC', '-pthread', '-o', so,
+                        os.path.join(HERE, 'native_test.cpp')], check=True)
+        lib = ctypes.CDLL(so); lib.native.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+        for name, case, say in (('gc', gc_case, '{} objects, {} unreachable, {} destroyed; {} passes with helpers'),
+                                ('packer', pack_case, '{} rectangles placed, {} times no room'),
+                                ('objects', objects_case, '{} objects, {} found'), ('names', names_case, '{} lookups, {} names')):
+            if A.only not in ('', name): continue
+            if name == 'packer':
+                n = ctypes.c_int(0); bad = lib.packer_memory(A.first, 3000, ctypes.byref(n))
+                if bad >= 0: raise SystemExit(f'packer: with and without its memory of what did not fit differ, texture {bad}')
+                print(f'packer: 3000 textures, the same with and without its memory; {n.value} times no room', flush=True)
+            end, seed, tot = time.time() + A.seconds, A.first, [0] * 4
             while time.time() < end:
-                r = case(random.Random(seed), lib); tot = [a + b for a, b in zip(tot, r)]; seed += 1
-            print(f'{name}: {seed} cases, all the same; '
-                  + ('{} rectangles placed, {} times no room'.format(*tot) if case is pack_case
-                     else '{} objects, {} left unreachable'.format(*tot)))
+                try: r = case(random.Random(seed), lib)
+                except BaseException: print(f'{name}, case {seed}:', file=sys.stderr); raise
+                for i, v in enumerate(r): tot[i] += v
+                seed += 1
+            print(f'{name}: {seed - A.first} cases, all the same; ' + say.format(*tot), flush=True)
 
 
 if __name__ == '__main__':
