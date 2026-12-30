@@ -44,8 +44,9 @@ FIXED = {'sa2_pch.h', 'sa2_funcs.h', 'sa2_init.cpp', 'sa2_init.h', 'sa2_register
 KNOWN = [
     (r'^sdk/', r'^std::atomic_thread_fence\(std::memory_order_\w+\);$'),                      # one statement of C++
     (r'^sdk/src/kernel/xboxkrnl/xboxkrnl_rtl\.cpp$|^app/thirdparty/imgui/imgui\.cpp$',
-     r'^(00000000(77073096|96300777)|ee0e612c990951ba)'),                                       # the CRC-32 table
-    (r'^forwarder/icon_me1\.jpg$', r'^(2131410613516107|88898a9293949596|0001020311040521|999aa2a3a4a5a6a7)'),
+     r'^(00000000(77073096|96300777)|ee0e612c990951ba|2c610eeeba510999)'),                      # the CRC-32 table
+    (r'^forwarder/icon_me1\.jpg$', r'^(2131410613516107|88898a9293949596|0001020311040521|999aa2a3a4a5a6a7|'
+     r'0102030004110512|9798999aa2a3a4a5|3106124151076171|8a92939495969798)'),
     #                                                                       ^ JPEG's standard Huffman tables (T.81 K.3)
     (r'^sdk/include/rex/graphics/format/ucode\.h$', r'^(When three constants are| third constant must)'),  # Xenia's
     (r'^tools/mac/build_switch\.sh$', r'^const size_t g_(dxil|spirv)Cache(Dec|C)ompressedSize = 0;$'),  # the empty table
