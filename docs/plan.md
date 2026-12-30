@@ -27,8 +27,10 @@ point is the profile of the sister ports (`config/sys-clk/config.ini`): CPU 1224
 ## Phases
 
 1. **Base and codegen**: DAO2-NX's tree, ME1's manifest, overrides and options; the generator runs clean. Done.
-2. **Direct3D map** for XDK 4802 (`tools/me1_d3d_map.py`), the device layout and the hooks. Written; not compiled yet.
-3. **Milestone 1**: an NRO that builds, boots and logs.
+2. **Direct3D map** for XDK 4802 (`tools/me1_d3d_map.py`), the device layout and the hooks. Written and compiled; all 30
+   hooks replace the game's functions in the linked program, and no direct call goes past one.
+3. **Milestone 1**: an NRO that builds (2026-12-30: it links, 42 MB without the shader table), boots and logs (not run
+   on a console yet).
 4. **Shaders**: `tools/mac/build_shaders.sh` over all 30,830 (disc and DLC: `tools/me1_extract_shaders.py --dlc`).
 5. **Playable**: rendering faults, saves, sound, movies, the DLC, the options menu.
 6. **Performance** to the targets, then the release (source, forwarder and clock profile only).
