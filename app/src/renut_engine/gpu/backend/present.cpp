@@ -205,8 +205,9 @@ void UpdateGammaRampLocked(VideoState &s) {
                 plume::RenderTextureBarrier(g.texture.get(), plume::RenderTextureLayout::SHADER_READ));
   if (changed)
     RGPU_INFO("sa2-nx: the game's display gamma ramp at scan-out (sa2_renut_gamma_ramp): [0] {:.0f}, [64] {:.0f}, "
-              "[128] {:.0f}, [255] {:.0f} of 1023 (red)",
-              texels[0] * 1023.0f, texels[64 * 4] * 1023.0f, texels[128 * 4] * 1023.0f, texels[255 * 4] * 1023.0f);
+              "[128] {:.0f}, [255] {:.0f} of 1023 (red); green {:.0f} to {:.0f}, blue {:.0f} to {:.0f}",
+              texels[0] * 1023.0f, texels[64 * 4] * 1023.0f, texels[128 * 4] * 1023.0f, texels[255 * 4] * 1023.0f,
+              texels[1] * 1023.0f, texels[255 * 4 + 1] * 1023.0f, texels[2] * 1023.0f, texels[255 * 4 + 2] * 1023.0f);
   g.uploaded = version;
 }
 

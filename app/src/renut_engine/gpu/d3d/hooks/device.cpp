@@ -963,7 +963,9 @@ void D3DDevice_RunCommandBuffer_hook(u32 device_va, u32 command_buffer,
 // The frame goes to the render thread, which presents it; the game thread
 // goes on with the next one, waiting only when it is more than
 // render_thread::kMaxFramesAhead ahead.
-constexpr u32 kSa2DeviceOffsetGammaRamp = 14624;  // me2: N&B 0x3A9C  // sa2-nx: SA2's +0x3A9C (the +404 block)
+// ME1-NX (2026-12-30, run 2: black was drawn as cyan): 14628, where the game's SetGammaRamp (sub_82222618) and its Swap
+// have it. Two entries too early, green's and blue's first entries were the last of the colour before them: full.
+constexpr u32 kSa2DeviceOffsetGammaRamp = 14628;  // me2: N&B 0x3A9C  // sa2-nx: SA2's +0x3A9C (the +404 block)
 
 // sa2-nx (2026-10-20): the SDK's core layout (system/xthread.cpp).
 // ME2 (2026-10-26): off. It pins the thread that calls Swap to core 0, which in SA2 is the game-and-drawing thread; in
