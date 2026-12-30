@@ -37,7 +37,7 @@ def package(glsl_dir, names, out_dir):
         except OSError:
             shutil.copyfile(os.path.join(glsl_dir, n), os.path.join(src, n))
     subprocess.run([sys.executable, '-P', os.path.join(ROOT, 'tools', 'deko3d_shader_package.py'), '--glsl', src,
-                    '--out', out_dir], check=True)
+                    '--out', out_dir, '--any-scale'], check=True)  # package_shaders.sh leaves out the pass scale1
     shutil.rmtree(src)
 
 

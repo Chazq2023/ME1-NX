@@ -59,7 +59,9 @@ namespace {
 #pragma pack(push, 1)
 struct PackageHeader {
   char magic[4];
-  uint32_t version, count, dictSize, tableOffset, dataOffset, reserved[2];
+  uint32_t version, count, dictSize, tableOffset, dataOffset;
+  uint32_t anyScale;  // ME1-NX (2026-12-30): 1 = made without the pass scale1 (PackageScales); 0 = look for its code
+  uint32_t reserved;
 };
 struct PackageEntry {
   uint64_t hash;
@@ -390,6 +392,10 @@ bool PackageScales() {
       if (!p.ok)
         continue;
       any = true;
+      // ME1-NX (2026-12-30): the package says so itself: none of Mass Effect's sampled shaders reads the code (they
+      // use no texel offsets or sizes), and unpacking 30,000 shaders to find that out would hold a frame for seconds.
+      if (p.header->anyScale == 1)
+        continue;
       bool found = false;
       std::vector<char> text;
       std::lock_guard<std::mutex> lock(p.mutex);

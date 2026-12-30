@@ -9,7 +9,8 @@ tools/renut_switch_shader_cache.py does with the SPIR-V). Each shader is compres
 all of them, so the console unpacks only the ones it compiles variants of (all of them unpacked would be 158 MB).
 
 deko3d_glsl.bin, little endian:
-  header (32 bytes): "BDKG", version 1, count, dictionary size, table offset, data offset, 2 x 0
+  header (32 bytes): "BDKG", version 1, count, dictionary size, table offset, data offset, 1 = the shaders
+  draw at any render scale (--any-scale: made without the optimiser's pass scale1; ME1-NX, 2026-12-30), 0
   dictionary (zstd, trained by zstd --train)
   table, sorted by hash, 56 bytes an entry: u64 hash, u32 data offset, u32 compressed size, u32 size, u32 stage
     (0 vertex, 4 fragment: DkStage), u32 x 8 the boolean specialization constants (ids 1000..1255) the shader has
@@ -39,6 +40,7 @@ def main():
     ap.add_argument('--glsl', default=os.path.join(ROOT, 'out', 'deko3d_shaders', 'glsl_opt'))
     ap.add_argument('--out', default=os.path.join(ROOT, 'app', 'out', 'renut_switch'))
     ap.add_argument('--level', default='19')
+    ap.add_argument('--any-scale', action='store_true', help='the GLSL was made without the pass scale1')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) - 2))
     a = ap.parse_args()
     names = sorted(f for f in os.listdir(a.glsl) if re.fullmatch(r'(vs|ps)_[0-9A-F]{16}\.glsl', f))
@@ -48,9 +50,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=a.out) as tmp:
         files = [fwd(os.path.relpath(os.path.join(a.glsl, n))) for n in names]
         dict_path = fwd(os.path.relpath(os.path.join(tmp, 'dict')))
-        # ME1-NX (2026-12-30): -M256: it trains on a random 256 MB of samples when there are more; and the shaders are
+        # ME1-NX (2026-12-30): -M256MB: it trains on a random 256 MB of samples when there are more; and the shaders are
         # compressed in several processes.
-        subprocess.run([ZSTD, '--train', '-q', '-M256', '--maxdict=131072', '-o', dict_path, '-r', fwd(os.path.relpath(a.glsl))],
+        subprocess.run([ZSTD, '--train', '-q', '-M256MB', '--maxdict=131072', '-o', dict_path, '-r', fwd(os.path.relpath(a.glsl))],
                        check=True)
         zdir = fwd(os.path.relpath(os.path.join(tmp, 'z')))
         os.makedirs(zdir, exist_ok=True)
@@ -80,7 +82,8 @@ def main():
     table_off = dict_off + len(dictionary)
     table_off += -table_off % 8
     data_off = table_off + 56 * len(entries)
-    out = bytearray(struct.pack('<4sIIIIIII', b'BDKG', 1, len(entries), len(dictionary), table_off, data_off, 0, 0))
+    out = bytearray(struct.pack('<4sIIIIIII', b'BDKG', 1, len(entries), len(dictionary), table_off, data_off,
+                                int(a.any_scale), 0))
     out += dictionary
     out += b'\0' * (table_off - len(out))
     for h, off, csize, size, stage, mask in entries:
