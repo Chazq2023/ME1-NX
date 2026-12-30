@@ -38,12 +38,12 @@ PASSES=$(python3 -c "import sys; sys.path.insert(0, 'tools'); import deko3d_glsl
 print(','.join(n for n, _ in o.PASSES if n not in ('scale1', 'fragscale', 'nullps')))")
 rm -rf "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh"
 python3 tools/deko3d_glsl_opt.py --in "$W/deko/glsl" --out "$W/deko/glsl_opt" --passes "$PASSES" --jobs "$JOBS" 2>&1 |
-  sed 's/^/  /' | tee -a "$LOG"
+  sed -u 's/^/  /' | tee -a "$LOG"
 n=$(ls "$W/deko/glsl" | grep -c '\.glsl$'); m=$(ls "$W/deko/glsl_opt" | grep -c '\.glsl$')
 [ "$n" = "$m" ] || { echo "  $m optimised shaders for $n"; exit 1; }
 
 step 2 "the default variants (uam)"
-python3 - "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh" "$JOBS" <<'EOF' 2>&1 | sed 's/^/  /' | tee -a "$LOG"
+python3 - "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh" "$JOBS" <<'EOF' 2>&1 | sed -u 's/^/  /' | tee -a "$LOG"
 import concurrent.futures, os, sys
 from pathlib import Path
 sys.path.insert(0, 'tools')
@@ -66,10 +66,10 @@ EOF
 
 step 3 "the GLSL package"
 python3 tools/renut_release_shaders.py --glsl "$W/deko/glsl_opt" --cache app/out/renut_switch/shader_cache_switch.cpp \
-  --out "$REL" 2>&1 | sed 's/^/  /' | tee -a "$LOG"
+  --out "$REL" 2>&1 | sed -u 's/^/  /' | tee -a "$LOG"
 
 step 4 "the DKSH cache: default variants and the pipeline lists' variants"
-python3 - "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh" "$REL/sd/deko3d_shaders.bin" <<'EOF' | sed 's/^/  /' | tee -a "$LOG"
+python3 - "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh" "$REL/sd/deko3d_shaders.bin" <<'EOF' | sed -u 's/^/  /' | tee -a "$LOG"
 import struct, sys
 from pathlib import Path
 sys.path.insert(0, 'tools')
@@ -99,9 +99,9 @@ for l in "$LISTS"/*.bin; do [ -f "$l" ] && list_args+=(--list "$l"); done
 python3 tools/deko3d_variant_cache.py ${list_args[@]+"${list_args[@]}"} --every-shader --no-ab --glsl "$W/deko/glsl_opt" \
   --out "$REL/sd/deko3d_shaders.bin" --merge "$REL/sd/deko3d_shaders.bin" --jobs "$JOBS" > "$W/variants.log" 2>&1 ||
   { tail -20 "$W/variants.log"; exit 1; }
-grep -v '^ *[0-9]*/[0-9]*$' "$W/variants.log" | sed 's/^/  /' | tee -a "$LOG"
+grep -v '^ *[0-9]*/[0-9]*$' "$W/variants.log" | sed -u 's/^/  /' | tee -a "$LOG"
 
 step 5 "the cache's index"
-python3 tools/deko3d_cache_index.py "$REL/sd/deko3d_shaders.bin" | sed 's/^/  /' | tee -a "$LOG"
-ls -la "$REL"/sd/ | sed 's/^/  /' | tee -a "$LOG"
+python3 tools/deko3d_cache_index.py "$REL/sd/deko3d_shaders.bin" | sed -u 's/^/  /' | tee -a "$LOG"
+ls -la "$REL"/sd/ | sed -u 's/^/  /' | tee -a "$LOG"
 echo "[$(date +%H:%M:%S)] done: bash tools/mac/build_switch.sh build puts these beside the NRO" | tee -a "$LOG"

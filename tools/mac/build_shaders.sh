@@ -47,7 +47,7 @@ step() { echo "[$(date +%H:%M:%S)] step $1 of 5: $2" | tee -a "$LOG"; }
 step 1 "XenosRecomp: containers -> SPIR-V and the shader table"
 rm -rf "$W/containers" "$W/xenos" "$W/deko" "$W/pcsc" "$W/scale34_backup"
 mkdir -p "$W/containers" "$W/xenos" "$W/pcsc/renut_gpu"
-python3 - "$W/containers" "$W/dump" "$W/capture" <<'EOF' | sed 's/^/  /' | tee -a "$LOG"
+python3 - "$W/containers" "$W/dump" "$W/capture" <<'EOF' | sed -u 's/^/  /' | tee -a "$LOG"
 import os, sys
 target, counts = sys.argv[1], []
 for folder in sys.argv[2:]:
@@ -65,20 +65,20 @@ XENOS_RECOMP_DEKO_ONLY=1 XENOS_RECOMP_JOBS="$JOBS" BANJO_DEKO3D_SPIRV_DIR="$ROOT
   "$XENOS" "$W/containers" "$W/xenos/shader_cache.cpp" \
   app/thirdparty/reblue-XenosRecomp/XenosRecomp/shader_common.h ${hlsl[@]+"${hlsl[@]}"} > "$W/xenos/xenos.log" 2>&1 ||
   { grep -v '^Recompiling' "$W/xenos/xenos.log" | tail -30; exit 1; }
-grep -v '^Recompiling' "$W/xenos/xenos.log" | sed 's/^/  /' | tee -a "$LOG"
+grep -v '^Recompiling' "$W/xenos/xenos.log" | sed -u 's/^/  /' | tee -a "$LOG"
 spv=$(ls "$W/xenos/spirv" | grep -c '\.spv$' || true)
 [ "$spv" = "$n" ] || { echo "  $spv SPIR-V for $n containers"; exit 1; }
 
 step 2 "SPIR-V -> GLSL"
 python3 tools/deko3d_shaders.py --spirv "$W/xenos/spirv" --out "$W/deko" --jobs "$JOBS" --no-uam > "$W/deko.log" 2>&1 ||
   { tail -30 "$W/deko.log"; exit 1; }
-grep -v '^[0-9]*/[0-9]*$' "$W/deko.log" | sed 's/^/  /' | tee -a "$LOG"
+grep -v '^[0-9]*/[0-9]*$' "$W/deko.log" | sed -u 's/^/  /' | tee -a "$LOG"
 grep -q "^$n shaders: $n compiled, 0 failed" "$W/deko.log" || { echo "  not every shader converted: $W/deko/report.txt"; exit 1; }
 
 step 3 "540p: the shaders that read the render-scale code"
 grep -rlF '>> 26u) & 7u' "$W/deko/glsl" > "$W/scale34_list.txt" || true
 if [ -s "$W/scale34_list.txt" ]; then
-  python3 tools/me2_scale34_patch.py "$W/scale34_list.txt" "$W/deko" --no-uam | sed 's/^/  /' | tee -a "$LOG"
+  python3 tools/me2_scale34_patch.py "$W/scale34_list.txt" "$W/deko" --no-uam | sed -u 's/^/  /' | tee -a "$LOG"
 fi
 if grep -rl '== 4u) ? 3\.0 :' "$W/deko/glsl" 2>/dev/null | grep -q .; then
   echo "  GLSL still has the scale code 4 = 3.0"; exit 1
@@ -86,7 +86,7 @@ fi
 
 step 4 "the Switch's shader table"
 cp "$W/xenos/shader_cache.cpp" "$W/pcsc/renut_gpu/shader_cache.cpp"
-python3 tools/renut_switch_shader_cache.py --pc "$W/pcsc" | sed 's/^/  /' | tee -a "$LOG"
+python3 tools/renut_switch_shader_cache.py --pc "$W/pcsc" | sed -u 's/^/  /' | tee -a "$LOG"
 
 # DAO-NX (2026-12-29): the GLSL optimiser, the package and the DKSH cache with the pipeline lists' variants.
 step 5 "the files beside the NRO (tools/mac/package_shaders.sh)"
