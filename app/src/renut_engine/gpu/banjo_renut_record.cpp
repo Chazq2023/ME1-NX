@@ -139,6 +139,7 @@ void Play(plume::RenderCommandList *cmd, const uint8_t *p, const uint8_t *end);
 void Worker() {
 #if REX_PLATFORM_SWITCH
   const int core = REXCVAR_GET(banjo_renut_record_worker_core);
+  RexSwitchPerfNameThisThread("renut record worker");
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kWorkerPriority);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(core);
   REXLOG_INFO("[renut] record worker at priority 0x{:X}{}, {}", kWorkerPriority, priority_ok ? "" : " (NOT accepted)",

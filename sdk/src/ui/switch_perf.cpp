@@ -1480,7 +1480,13 @@ void RexSwitchPerfThreadsSince(char* out, size_t size, double min_ms) {
   size_t n = 0;
   out[0] = 0;
   for (size_t k = 0; k < count && n < size; ++k) {
-    const int w = std::snprintf(out + n, size - n, "%s %s %.1f", k ? "," : "", g_slots[top[k].slot].name, top[k].ms);
+    const char* name = g_slots[top[k].slot].name;
+    char number[16];
+    if (!name[0]) {
+      std::snprintf(number, sizeof(number), "thread #%zu", top[k].slot);
+      name = number;
+    }
+    const int w = std::snprintf(out + n, size - n, "%s %s %.1f", k ? "," : "", name, top[k].ms);
     if (w < 0) break;
     n += size_t(w);
   }
@@ -1555,6 +1561,12 @@ void RexSwitchPerfMax(unsigned id, u64 value) {
  */
 bool RexSwitchPerfSkip(unsigned bit) {
   return (g_skip_mask.load(std::memory_order_relaxed) & bit) != 0;
+}
+
+void RexSwitchPerfSetThreadName(u32 handle, const char* name);
+// ME1-NX (2026-12-30): the calling thread's name, for code that does not include switch.h.
+void RexSwitchPerfNameThisThread(const char* name) {
+  RexSwitchPerfSetThreadName(threadGetCurHandle(), name);
 }
 
 void RexSwitchPerfSetThreadName(u32 handle, const char* name) {

@@ -105,6 +105,9 @@ step_configure() {
 
 step_build() {
   check_inputs
+  # The shader table compiled in and the GLSL package beside the NRO name the same shaders (not the empty table).
+  head -1 "$ROOT/app/out/renut_switch_release/shader_cache_switch.cpp" | grep -qF "an EMPTY shader table" ||
+    python3 "$ROOT/tools/check_shader_table.py" "$ROOT/app/out/renut_switch_release" || exit 1
   [ -f "$BUILD/CMakeCache.txt" ] || step_configure
   # The PGO mode is kept in the build folder: set it again when it changed (a folder configured before PGO existed
   # here has no entry, which is the same as none).

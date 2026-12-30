@@ -69,6 +69,8 @@ EOF
 step 3 "the GLSL package"
 python3 tools/renut_release_shaders.py --glsl "$W/deko/glsl_opt" --cache app/out/renut_switch/shader_cache_switch.cpp \
   --out "$REL" 2>&1 | sed -u 's/^/  /' | tee -a "$LOG"
+# That table is build_shaders.sh's: the shaders captured on the console since (add_shaders.sh) go back into it.
+bash tools/mac/readd_captured_shaders.sh | sed -u 's/^/  /' | tee -a "$LOG"
 
 step 4 "the DKSH cache: default variants and the pipeline lists' variants"
 python3 - "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh" "$ALL" <<'EOF' | sed -u 's/^/  /' | tee -a "$LOG"

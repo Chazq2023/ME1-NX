@@ -1432,6 +1432,7 @@ uint64_t PmullHash(const void *data, size_t size, uint64_t seed) {
 void OnRenderThreadStart() {
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kRenderThreadPriority);
+  RexSwitchPerfNameThisThread("renut render thread");  // ME1-NX: for the [spike] lines
   const int32_t core = REXCVAR_GET(banjo_ring_core);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
   REXLOG_INFO("[renut] render thread at priority 0x{:X}{}, {} (banjo_ring_core), now on core {}",
@@ -1445,6 +1446,7 @@ void OnRenderThreadStart() {
 void OnBackgroundThreadStart(const char *what) {
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kBackgroundPriority);
+  RexSwitchPerfNameThisThread(what);
   const int32_t core = REXCVAR_GET(banjo_background_compile_core);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
   REXLOG_INFO("[renut] {} at priority 0x{:X}{}, {} (banjo_background_compile_core)", what, kBackgroundPriority,

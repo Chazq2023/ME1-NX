@@ -262,6 +262,7 @@ void AtRefresh(uint64_t now, uint64_t period) {
 
 void Run() {
 #if REX_PLATFORM_SWITCH
+  RexSwitchPerfNameThisThread("display vsync");
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kVsyncThreadPriority);
   const bool core_ok = RexSwitchPinCurrentThreadToCore(kVsyncThreadCore);
   // 2026-10-20: the default window's display (opened by __nx_win_init above); a display of its own only without it.

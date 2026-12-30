@@ -151,6 +151,8 @@ uint32_t RexSwitchCurrentThreadId(void);
 void RexSwitchSetCurrentThreadPriority(int priority);
 /* Same, but reports whether the kernel really accepted it. Use it when that must be checked. */
 bool RexSwitchSetCurrentThreadPriorityOk(int priority);
+// ME1-NX (2026-12-30): the calling thread's name in the profiler's lists (src/ui/switch_perf.cpp).
+extern "C" void RexSwitchPerfNameThisThread(const char* name);
 
 /*
  * Preferred core of the current thread, without touching its mask (not an exclusive affinity: the
