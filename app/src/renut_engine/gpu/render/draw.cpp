@@ -6694,6 +6694,13 @@ void CompleteMemExportsLocked(uint32_t slot) {
 
 } // namespace detail
 
+void ForgetShaderDrawsLocked() {
+  ForgetRepeatLocked();
+#if defined(PLUME_DEKO3D)
+  g_fastpath.seq = 0;
+#endif
+}
+
 void ForgetVertexDeclarationLocked(u32 declaration_va) {
   if (declaration_va == g_last_declaration_va) {
     g_last_declaration_va = 0;

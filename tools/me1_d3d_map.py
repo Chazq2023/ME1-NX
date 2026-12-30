@@ -98,6 +98,9 @@ MAP = [
     (0x8221F3A0, 'DefaultViewport', [r'ori r\d+,r\d+,25344', r'bl {WindowScissor}', r'#max 80']),
     # The draws' shader flush: the declaration +11540, the shaders +12412 / +12416.
     (0x8222F1C8, 'ShaderFlush', [r'lwz r\d+,904\(r\d+\)', r'stw r\d+,12420\(r\d+\)', r'lwz r\d+,11540\(r\d+\)']),
+    # (shader, flags, declaration, strides, pixel shader): patches each vertex fetch, then marks the container bound (64).
+    (0x8222F850, 'D3DVertexShader_Bind', [r'addi r\d+,r\d+,416', r'ori r\d+,r\d+,64', r'stw r\d+,872\(r\d+\)',
+                                          r'li r5,16']),
     # IDirect3DQuery9: GetData sums the GPU's ZPASS counts once the fence has passed; Issue writes D3D's -275 there.
     (0x82229158, 'D3DQuery_GetData', [r'rlwinm\. r\d+,r\d+,13,8,18', r'bl {KickOff}']),
     (0x82228F58, 'D3DQuery_Issue', [r'li r\d+,-275', r'stw r\d+,144\(r\d+\)', r'bl {KickOff}']),
@@ -120,15 +123,16 @@ HOOKED = [(name, name) for name in (
     'AllocateInlineData', 'SetRingBufferParameters', 'D3DDevice_Swap', 'BlockOnFence', 'CBlocker_Check',
     'SynchronizeToPresentationInterval', 'RingCallback', 'D3DDevice_DrawVertices', 'D3DDevice_DrawIndexedVertices',
     'D3DDevice_BeginVertices', 'D3DDevice_BeginIndexedVertices', 'WindowScissor', 'D3DDevice_ClearF',
-    'D3DDevice_Resolve', 'XGRegisterVertexShader', 'D3DDevice_CreatePixelShader', 'D3DDevice_CreateVertexDeclaration',
+    'D3DDevice_Resolve', 'XGRegisterVertexShader', 'D3DVertexShader_Bind', 'D3DDevice_CreatePixelShader', 'D3DDevice_CreateVertexDeclaration',
     'D3DResource_Destroy', 'D3DDevice_BeginTiling', 'D3DDevice_EndTiling', 'EndTiledRing', 'TilingReplayCallback',
     'D3DQuery_GetData', 'D3DQuery_Issue', 'D3D_PhysicalFree',
     # Called by the CreateDevice hook (the steps that only build device state).
     'DeferredWorkQueue', 'ShaderGprBuffers', 'XenonGpu_Initialize', 'InitializePresentationParameters',
     'InitializeApiState', 'DefaultViewport')]
 # Outside the Direct3D block: the engine's device setup (Direct3D_CreateDevice's one caller), the game's allocator
-# (size, attributes), and the engine's occlusion result read, GetData's one caller.
-EXTRA_GUARDS = [(0x826E5960, 'EngineDeviceSetup'), (0x82811660, 'GameXMemAlloc'), (0x826E7C98, 'OcclusionResultRead')]
+# (size, attributes), the engine's occlusion result read, GetData's one caller, and its pixel shader resource, which makes
+# the D3D object itself.
+EXTRA_GUARDS = [(0x826E5960, 'EngineDeviceSetup'), (0x826EAD80, 'EnginePixelShaderResource'), (0x82811660, 'GameXMemAlloc'), (0x826E7C98, 'OcclusionResultRead')]
 HEADER = os.path.join(ROOT, 'app', 'src', 'renut_engine', 'gpu', 'd3d', 'me1_hook_map.h')
 
 

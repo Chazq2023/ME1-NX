@@ -27,6 +27,7 @@ inline constexpr GuestCodeGuard kGuestCodeGuards[] = {
   {0x82225B80u, 64u, 0x1F04DC93u, "D3DDevice_ClearF"},
   {0x822261D0u, 64u, 0xCC19EDB8u, "D3DDevice_Resolve"},
   {0x822198F8u, 64u, 0xACC0BC59u, "XGRegisterVertexShader"},
+  {0x8222F850u, 64u, 0x3B0B5417u, "D3DVertexShader_Bind"},
   {0x82219628u, 64u, 0x986BF4E3u, "D3DDevice_CreatePixelShader"},
   {0x82219C08u, 64u, 0x5AFA2DE8u, "D3DDevice_CreateVertexDeclaration"},
   {0x82227010u, 64u, 0xA30DC3D7u, "D3DResource_Destroy"},
@@ -44,6 +45,7 @@ inline constexpr GuestCodeGuard kGuestCodeGuards[] = {
   {0x82234720u, 64u, 0x7E34D37Au, "InitializeApiState"},
   {0x8221F3A0u, 64u, 0x07A927A8u, "DefaultViewport"},
   {0x826E5960u, 64u, 0x190DED0Au, "EngineDeviceSetup"},
+  {0x826EAD80u, 64u, 0x5E583CCAu, "EnginePixelShaderResource"},
   {0x82811660u, 64u, 0x3336CB33u, "GameXMemAlloc"},
   {0x826E7C98u, 64u, 0x492AA587u, "OcclusionResultRead"},
 };

@@ -182,7 +182,10 @@ class Me1App : public rex::ReXApp {
            "me2_renut_watch_chunks = false\n"
            // Mass Effect draws its scene with 2x MSAA in two tiles; the renderer draws it once, single-sample (less GPU
            // time and memory; FXAA in the upscale).
-           "me2_renut_no_game_msaa = true\n";
+           "me2_renut_no_game_msaa = true\n"
+           // The movies' pixel shaders (Y, Cr, Cb, and with alpha; the game compiles them at start): the final pass starts
+           // at its own size with them, so that the 720p films do not go through the scene's 540p.
+           "me2_renut_ui_native_starters = \"FAB2A8BDFF73AB07,046E437916ECE41E\"\n";
   }
 
   void OnPostInitLogging() override {

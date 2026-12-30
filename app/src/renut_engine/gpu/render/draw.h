@@ -185,6 +185,9 @@ bool FrontBufferWrittenLocked(u32 texture_va);
 
 // A vertex declaration record at 'declaration_va' is being destroyed.
 void ForgetVertexDeclarationLocked(u32 declaration_va);
+// ME1-NX (2026-12-30): a guest shader object was replaced or bound to another declaration: the next draw takes no
+// shortcut from the one before (the fast path and the repeated draw hold the record and its declaration).
+void ForgetShaderDrawsLocked();
 
 // Once per guest Swap: ages the converted vertex stream cache and drops the
 // streams no draw has read for a while.

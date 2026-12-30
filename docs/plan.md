@@ -64,6 +64,17 @@ first needed. The variants: `every_shader_pipelines` in `tools/deko3d_variant_ca
 a level's load), a worker reads its generic variants ahead (`me1_shader_preload`), so the first draw does not wait for the
 SD card.
 
+The engine works around Direct3D in two places, both hooked (`d3d/hooks/shader.cpp`): it makes the D3D object of a
+package's pixel shader itself (`sub_826EAD80`), and for each bound shader state it copies the vertex shader, binds the copy
+to the vertex declaration and strides (`D3DVertexShader_Bind`, `sub_8222F850`) and draws with no declaration set.
+
+## Looking into a frame
+
+`banjo_renut_diag_resolve_trace` with `me1_diag_trace_scene_frames = "2,90,91"` (the frames counted from the first tiled
+scene) logs a frame's clears, resolves and target changes; with `banjo_renut_diag_draw_log_s = 1` and
+`me1_diag_draw_log_trace` every draw; with `me1_diag_frame_dump` each target as an image in `frame_dump/` beside the NRO,
+which `tools/frame_dump_png.py` makes PNGs of.
+
 ## Codegen notes
 
 - 921 functions in `app/me1_overrides.toml`, each reached only through a pointer or a table, with its evidence.

@@ -12,6 +12,7 @@
  * guest objects; the host side is kept per object address, keyed by the same
  * container hash.
  */
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <memory>
@@ -364,6 +365,7 @@ void RegisterGuestShader(u32 shader_va, u32 physical_va, bool pixel) {
     // copy of the old one, so its module can go now. Draws before it may also
     // have found none there (FindShaderLocked).
     ForgetShader(shader_va);
+    ForgetShaderDrawsLocked();  // ME1-NX: a draw's shortcuts may hold the old record
     shader = std::make_unique<ShaderRecord>();
     shader->kind = kind;
     shader->self_va = shader_va;
@@ -533,10 +535,12 @@ void RegisterGuestDeclaration(u32 declaration_va, const GuestVertexElement *elem
 
 // ME1-NX (2026-12-30): Mass Effect's (XDK 2.0.4802) at its own addresses (tools/me1_d3d_map.py; DA2's in parentheses),
 // the same object layout: the vertex shader's container at +872 and its physical part at +32, the pixel shader's at +40
-// and +24. There is no D3DVertexShader_Bind: the shader flush sub_8222F1C8 reads the declaration (+11540) and the
-// strides from the device at every draw, as DrawStateLocked does.
+// and +24. The shader flush sub_8222F1C8 reads the declaration (+11540) and the strides from the device at every draw, as
+// DrawStateLocked does; with no declaration set it takes the shader's fetches as D3DVertexShader_Bind left them (below).
 REX_EXTERN(__imp__sub_822198F8);  // (82620F98)
 REX_EXTERN(__imp__sub_82219628);  // (8261F380 is the part of it that fills the object)
+REX_EXTERN(__imp__sub_826EAD80);  // the engine's (sub_826EAC20 is its vertex shader one, which calls 822198F8)
+REX_EXTERN(__imp__sub_8222F850);  // D3DVertexShader_Bind
 REX_EXTERN(__imp__sub_82219C08);  // (8261F7F0 is the part of it that fills the object)
 
 // void XGRegisterVertexShader(D3DVertexShader*, void *pPhysicalPart): type 6, the physical part at +32, the container at
@@ -554,6 +558,55 @@ BANJO_RENUT_HOOK_RAW(sub_82219628) {
   const u32 shader = ctx.r3.u32;
   if (const auto *physical = shader ? GuestPtr<const be_u32>(shader + 24) : nullptr)
     RegisterGuestShader(shader, u32(*physical), true);
+}
+
+// The engine's resource for a pixel shader of its packages (this, const DWORD *pFunction) -> this: it makes the D3D object
+// itself, of the same layout, in its own memory (the object at +8 of the resource), without Direct3D. Run 4 (2026-12-30):
+// all 29,908 of them were unknown here, so the scene, its lights and the final pass drew without a pixel shader: black 3D,
+// and a title screen of old frames.
+BANJO_RENUT_HOOK_RAW(sub_826EAD80) {
+  __imp__sub_826EAD80(ctx, base);
+  const auto *object = GuestPtr<const be_u32>(ctx.r3.u32 + 8);
+  const u32 shader = object ? u32(*object) : 0;
+  if (const auto *physical = shader ? GuestPtr<const be_u32>(shader + 24) : nullptr)
+    RegisterGuestShader(shader, u32(*physical), true);
+}
+
+// void D3DVertexShader_Bind(D3DVertexShader*, DWORD Flags, D3DVertexDeclaration*, const DWORD *pStreamStrides,
+//     D3DPixelShader*) [0x82656A68]: writes the declaration and the strides into the shader's vertex fetches. The engine
+// makes a copy of the vertex shader for each of its bound shader states (sub_826EB170: vertex declaration, strides, both
+// shaders), binds it here and then draws with no declaration set (sub_826E6228), so the draws take what is kept here
+// (DrawStateLocked). Run 4: these draws had no vertex inputs.
+BANJO_RENUT_HOOK_RAW(sub_8222F850) {
+  const u32 shader_va = ctx.r3.u32, declaration_va = ctx.r5.u32;
+  std::array<u32, 16> strides{};
+  if (const auto *guest_strides = GuestPtr<const be_u32>(ctx.r6.u32))
+    for (u32 i = 0; i < u32(strides.size()); ++i)
+      strides[i] = guest_strides[i];  // the engine passes 16
+  __imp__sub_8222F850(ctx, base);
+  render_thread::Queue([shader_va, declaration_va, strides] {
+    ShaderRecord *shader = FindShaderLocked(shader_va, RecordKind::VertexShader);
+    const VertexDeclarationRecord *declaration = FindGuestDeclarationLocked(declaration_va);
+    static uint32_t bound = 0, failed = 0;
+    if (!shader || !declaration) {
+      if (failed++ < 8)
+        RGPU_WARN("[me1-bind] vertex shader {:08X} bound to declaration {:08X}: the {} is not known", shader_va,
+                  declaration_va, shader ? "declaration" : "shader");
+      return;
+    }
+    ForgetShaderDrawsLocked();
+    shader->bound_declaration = std::make_unique<VertexDeclarationRecord>(*declaration);
+    std::memset(shader->bound_strides, 0, sizeof(shader->bound_strides));
+    for (const GuestVertexElement &element : declaration->elements) {
+      const u32 stream = element.Stream;
+      if (stream < strides.size() && stream < d3d::kMaxStreams)
+        shader->bound_strides[stream] = strides[stream];
+    }
+    if (++bound <= 4 || bound % 500 == 0)
+      RGPU_INFO("[me1-bind] {} vertex shaders bound (last {:016X}: {} elements, strides {} {} {})", bound, shader->hash,
+                declaration->elements.size(), shader->bound_strides[0], shader->bound_strides[1],
+                shader->bound_strides[2]);
+  });
 }
 
 // D3DVertexDeclaration *D3DDevice_CreateVertexDeclaration(const D3DVERTEXELEMENT9 *pElements): counts the elements (to
