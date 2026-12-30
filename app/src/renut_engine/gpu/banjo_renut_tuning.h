@@ -344,6 +344,7 @@ void BeforePipelineBind(plume::RenderPipeline *pipeline);
 inline bool PoisonSlotsOn() { return Latch().poison_slots; }
 int DiagBuildDelayMs();
 void ResolveTraceFrameStart();  // banjo_renut_diag_resolve_trace: the render thread's frame boundary
+void NoteTiledScene();  // ME1-NX: this frame draws a tiled scene (me1_diag_trace_scene_frames)
 // banjo-nx (2026-10-19, render-thread proposal 22): inline (read per resolve, per bind and per target change).
 extern std::atomic<bool> g_trace_frame;
 inline bool ResolveTraceOn() { return g_trace_frame.load(std::memory_order_relaxed); }  // this frame is traced  // banjo_renut_diag_build_delay_ms (a test): a wait before every pipeline build

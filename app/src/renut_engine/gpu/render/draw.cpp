@@ -35,6 +35,7 @@
 #include "renut_engine/gpu/guest/command_buffers.h"
 #include "renut_engine/gpu/d3d/d3d.h"
 #include "renut_engine/gpu/render/format.h"
+#include "renut_engine/gpu/render/frame_dump.h"
 #include "renut_engine/gpu/render/resolve_conversion.h"
 #include "renut_engine/gpu/guest/guest_memory.h"
 #include "renut_engine/gpu/sa2_line_compare.h"
@@ -1521,6 +1522,8 @@ void ZcullAfterDepthBindLocked(plume::RenderCommandList *cmd) {
 }  // namespace
 
 bool BindTargets(const Targets &t) {
+  if (banjo::renut_gpu::ResolveTraceOn() && FrameDumpBeforeTargetsLocked(t.color_count ? t.colors[0] : nullptr))
+    g_bound.framebuffer = nullptr;  // ME1-NX (me1_diag_frame_dump)
   if (t.depth && t.depth->handed)
     DepthHandOverBeforeBindLocked(t.depth, nullptr, 0);  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
   for (uint32_t i = 0; i < t.color_count; ++i)  // me2-nx-deko (2026-11-06, me2_renut_color_handover)
@@ -4995,6 +4998,8 @@ void FlushVertexFillsLocked() {
 void SetTilesLocked(const ClearRect *rects, u32 count) {
   ForgetRepeatLocked();  // ME2 (me2_renut_repeat_draws)
   g_tiles.assign(rects, rects + (rects ? count : 0));
+  if (rects && count)
+    banjo::renut_gpu::NoteTiledScene();
 }
 
 u32 SetReplayPredicationLocked(u32 mask) {
@@ -5036,7 +5041,7 @@ bool DrawsWithoutPixelShader(const GuestDevice &device, const Targets &t, const 
 // seconds after the first draw, every draw of the next two frames: its shaders, counts, target and state, in order.
 void DrawLog(const DrawCall &call, const Geometry &geometry, const ShaderRecord *vs, const ShaderRecord *ps,
              const Targets &targets, const PipelineKey &key, const SharedConstants &sc, u32 export_count,
-             const d3d::Device &dev) {
+             const d3d::Device &dev, u32 texture_mask, const ViewportState &viewport) {
   static const int32_t at = REXCVAR_GET(banjo_renut_diag_draw_log_s);
   if (at <= 0)
     return;
@@ -5060,6 +5065,26 @@ void DrawLog(const DrawCall &call, const Geometry &geometry, const ShaderRecord 
       for (u32 c = 0; c < 4; ++c)
         all &= float(dev.m_Constants.VertexShaderF[r][c]) == 0.0f;
       zero += all;
+    }
+    {
+      // ME1-NX (2026-12-30, run 3): what the draw samples, its host viewport and scissor, and the first pixel constants.
+      std::string textures;
+      for (u32 r = 0; r < d3d::kTextureFetchSlots; ++r)
+        if (texture_mask & (1u << r)) {
+          const TextureFetch f = DeviceTextureFetch(dev, r);
+          textures += fmt::format(" {}:{:08X}/{:05X}000", r,
+                                  u32(reinterpret_cast<const be_u32 *>(&dev)[d3d::kDeviceOffsetTextures / 4 + r]),
+                                  f.BasePage());
+        }
+      std::string constants;
+      for (u32 r = 0; r < 8; ++r)
+        constants += fmt::format(" ({:.4g} {:.4g} {:.4g} {:.4g})", float(dev.m_Constants.PixelShaderF[r][0]),
+                                 float(dev.m_Constants.PixelShaderF[r][1]), float(dev.m_Constants.PixelShaderF[r][2]),
+                                 float(dev.m_Constants.PixelShaderF[r][3]));
+      const auto &v = viewport.viewport;
+      RGPU_INFO("[drawlog]   samples{} | host viewport {},{} {}x{} z {}-{} scissor {},{}-{},{} | ps c0-c7{}", textures,
+                v.x, v.y, v.width, v.height, v.minDepth, v.maxDepth, viewport.scissor.left, viewport.scissor.top,
+                viewport.scissor.right, viewport.scissor.bottom, constants);
     }
     const auto c = [&](u32 r, u32 i) { return float(dev.m_Constants.VertexShaderF[r][i]); };
     RGPU_INFO("[drawlog] draw: vs {:016X} ps {:016X} prim {} {} {} base {} target {:08X}{}{} ({}x{} fmt {} x{}) depth "
@@ -6461,7 +6486,7 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   static const bool draw_log = !REXCVAR_GET(sa2_renut_lean_diagnostics) ||
                                REXCVAR_GET(banjo_renut_diag_draw_log_s) > 0;
   if (draw_log)
-    DrawLog(call, geometry, vs, ps, targets, key, sc, export_count, dev);
+    DrawLog(call, geometry, vs, ps, targets, key, sc, export_count, dev, texture_mask, viewport);
   // me2-nx-deko (me2_renut_diag_skip_ps): the listed pixel shaders' draws are left out.
   static const std::vector<uint64_t> skip_ps = [] {
     std::vector<uint64_t> out;
@@ -6677,6 +6702,11 @@ void ForgetVertexDeclarationLocked(u32 declaration_va) {
 }
 
 void AdvanceStreamCacheFrameLocked() {
+  if (banjo::renut_gpu::ResolveTraceOn()) {
+    FrameDumpEndLocked();  // ME1-NX (me1_diag_frame_dump)
+    ForgetRepeatLocked();
+    g_bound = {};
+  }
   banjo::renut_gpu::ResolveTraceFrameStart();
   // banjo-nx (2026-10-19): banjo_renut_store_cards_verify's diagnostics, every 10 s.
   if (banjo::renut_gpu::StoreCardsVerifyOn()) {
@@ -8007,6 +8037,8 @@ void ResolveStateLocked(const u8 *device_state, u32 flags, const ClearRect *sour
                 "{:08X} (scale {}, format {}, writes {})",
                 u32(desc->SurfaceInfo), u32(desc->ColorInfo), u32(desc->Format), u32(desc->Size), surface->guest_va,
                 u32(surface->scale.code), u32(surface->format), surface->writes);
+    if (FrameDumpSurfaceLocked(surface, fmt::format("before its resolve into {:08X}", dest_texture_va)))
+      g_bound.framebuffer = nullptr;  // ME1-NX (me1_diag_frame_dump)
   }
   if (DiagKeepResolveSkip(dest_texture_va, flags)) {
     if (banjo::renut_gpu::ResolveTraceOn())

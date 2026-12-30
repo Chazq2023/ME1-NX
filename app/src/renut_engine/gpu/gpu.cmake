@@ -290,6 +290,7 @@ function(renut_gpu_setup TARGET)
         # Draws, targets, textures, shaders and formats.
         ${RENUT_GPU_DIR}/render/draw.cpp
         ${RENUT_GPU_DIR}/render/format.cpp
+        ${RENUT_GPU_DIR}/render/frame_dump.cpp
         ${RENUT_GPU_DIR}/render/graphics_options.cpp
         ${RENUT_GPU_DIR}/render/pipeline.cpp
         ${RENUT_GPU_DIR}/render/shader_library.cpp

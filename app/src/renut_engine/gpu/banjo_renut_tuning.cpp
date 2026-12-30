@@ -11,6 +11,8 @@
 #endif
 
 #include <algorithm>
+#include <string>
+#include <vector>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -501,6 +503,11 @@ REXCVAR_DEFINE_BOOL(banjo_renut_diag_resolve_trace, false, "Banjo/Diagnostics",
 // DAO-NX (2026-12-28): the trace's spacing, which was 30 s (DAO's main menu: a frame within 10 s of reaching it).
 REXCVAR_DEFINE_INT32(banjo_renut_diag_resolve_trace_s, 30, "Banjo/Diagnostics",
                      "banjo_renut_diag_resolve_trace: seconds between two traced frames");
+// ME1-NX (2026-12-30, run 3): Mass Effect's scene is drawn in tiles, its films and menus without a scene are not.
+REXCVAR_DEFINE_STRING(me1_diag_trace_scene_frames, "", "ME1/Diagnostics",
+                      "banjo_renut_diag_resolve_trace: the frames to trace, by their number among the frames that draw "
+                      "a tiled scene (comma separated, rising), instead of one every so many seconds")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(banjo_renut_diag_build_delay_ms, 0, "Banjo/Diagnostics",
                      "Renut's renderer, a test (package 27c): every pipeline build waits this long first, on whichever "
                      "thread builds it, so the PC compiles as slowly as the console (the one-frame flashes seen there "
@@ -1355,9 +1362,41 @@ namespace {
 std::chrono::steady_clock::time_point g_trace_last{};
 }  // namespace
 
+std::atomic<bool> g_trace_scene_seen{false};
+void NoteTiledScene() { g_trace_scene_seen.store(true, std::memory_order_relaxed); }
+
+// me1_diag_trace_scene_frames: whether the frame that starts now is one of them (the scene frames are taken to follow each
+// other: the frame after scene frame N is counted as N + 1).
+static bool TraceSceneFrame(const std::string &list) {
+  static const std::vector<uint32_t> frames = [&] {
+    std::vector<uint32_t> out;
+    for (size_t i = 0; i < list.size();) {
+      const size_t end = std::min(list.find(',', i), list.size());
+      out.push_back(uint32_t(std::strtoul(list.substr(i, end - i).c_str(), nullptr, 10)));
+      i = end + 1;
+    }
+    return out;
+  }();
+  static uint32_t scenes = 0;
+  if (!g_trace_scene_seen.exchange(false, std::memory_order_relaxed))
+    return false;
+  ++scenes;
+  return std::find(frames.begin(), frames.end(), scenes + 1) != frames.end();
+}
+
 void ResolveTraceFrameStart() {
   if (!REXCVAR_GET(banjo_renut_diag_resolve_trace)) {
     g_trace_frame.store(false, std::memory_order_relaxed);
+    return;
+  }
+  static const std::string scene_frames = REXCVAR_GET(me1_diag_trace_scene_frames);
+  if (!scene_frames.empty()) {
+    if (g_trace_frame.load(std::memory_order_relaxed))
+      REXLOG_INFO("[trace] frame end");
+    const bool trace = TraceSceneFrame(scene_frames);
+    g_trace_frame.store(trace, std::memory_order_relaxed);
+    if (trace)
+      REXLOG_INFO("[trace] frame start");
     return;
   }
   const auto now = std::chrono::steady_clock::now();
