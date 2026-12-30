@@ -175,10 +175,11 @@ class Me1App : public rex::ReXApp {
            // is compiled in play); SvR2007-NX has it on, and tools/mac/package_shaders.sh compiles these variants.
            "banjo_deko3d_alpha_spec = true\n"
            // The stack sampler, for test builds (2026-12-30: which of the game's functions the stutter of a first shot is
-           // in): Unreal's game thread, which begins at 82216EF0, every 1 ms; the stutters into logs/rex/rex_hitches.log
+           // in): Unreal's game thread, which begins at 82216EF0, and its
+           // rendering thread (8239D820) every 1 ms; the stutters into logs/rex/rex_hitches.log
            // (tools/hitch_report.py). To be taken out for a release: it pauses the thread at every sample.
            "switch_profile_stacks = true\nswitch_profile_stacks_top = 1\n"
-           "switch_profile_stacks_always = \"X82216EF0\"\n"
+           "switch_profile_stacks_always = \"X82216EF0,X8239D820\"\nswitch_profile_hitches_only = true\n"
            // Unreal's game thread: the XEX's own main thread starts it (822171C0), names it "Main Thread" and then only
            // sleeps. It has core 0 alone, as Eclipse::Update in DAO and DA2 (switch_main_core_thread, the SDK's
            // xthread.cpp); the others, the rendering thread first, share the rest.

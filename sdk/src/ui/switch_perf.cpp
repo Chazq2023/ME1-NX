@@ -119,7 +119,7 @@ constexpr u64 kReportSeconds = 10;
 constexpr u64 kStartDelayNs = 8000000000ULL;
 // me2-nx-deko (2026-11-01): 1 << 15 with 24-frame stacks (about the memory of 1 << 16 with 10): two focused threads at
 // 1 kHz are 20,000 samples in a 10 s report.
-constexpr size_t kMaxSamples = 1 << 15;
+constexpr size_t kMaxSamples = 1 << 16;
 // me2-nx-deko (2026-11-01): 24 (was 10): UE3's render thread draws ~20 frames below its loop; with 10 the subsystem a
 // draw belongs to (Umbra, the light passes, the base pass) was cut off.
 constexpr size_t kFrames = 48;  // ME1-NX (2026-12-30): was 24; Unreal's script calls nest deeper
@@ -141,6 +141,9 @@ struct Slot {
   bool focus = false;  // me2-nx-deko (2026-10-31): among the switch_profile_stacks_top busiest threads
 };
 Slot g_slots[kMaxThreads];
+// ME1-NX (2026-12-30): switch_profile_hitches_only. Run 11: the full report took 1-2 s every 10 s, in which no stack is
+// sampled (6 of 26 stutters without one), and rewriting rex_stacks.log each minute held the whole game for 300-390 ms.
+bool g_hitches_only = false;
 int g_stacks_top = 0;  // switch_profile_stacks_top, read once at the start of sampling
 // me2-nx-deko (2026-11-07): switch_profile_stacks_always, name substrings of threads always in the focus set (a thread
 // that stalls by waiting uses no CPU and never made the busiest list), and how many threads the set holds.
@@ -175,7 +178,7 @@ std::atomic<u32> g_num_hitches{0};
 // the garbage collections") so the time inside the collector can be split by function.
 WindowHitch g_gcs[kMaxHitches];
 std::atomic<u32> g_num_gcs{0};
-Sample g_samples[kMaxSamples];
+Sample* g_samples = nullptr;  // kMaxSamples of them, only when the sampler is on
 size_t g_sample_count = 0;
 
 std::atomic<u64> g_counters[kCounterCount];
@@ -518,6 +521,7 @@ void HitchSamples(const std::vector<Sample>& samples, u64 tick_freq) {
   const std::string path = std::string(RexSwitchLogDir()) + "rex_hitches.log";
   FILE* f = std::fopen(path.c_str(), g_hitch_number ? "a" : "w");
   if (!f) return;
+  std::setvbuf(f, nullptr, _IOFBF, 256 * 1024);
   std::vector<const Sample*> order;
   for (u32 w = 0; w < n; ++w) {
     const WindowHitch& h = g_hitches[w];
@@ -803,7 +807,7 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
   std::vector<Sample> samples(g_samples, g_samples + g_sample_count);
   g_sample_count = 0;
   // me2-nx-deko (2026-11-01): the session's folded stacks (rex_stacks.log).
-  if (g_stacks_top > 0 && !samples.empty())
+  if (g_stacks_top > 0 && !g_hitches_only && !samples.empty())
     StackAggAdd(samples, g_window_fps, armGetSystemTick(), tick_freq);
   std::sort(samples.begin(), samples.end(),
             [](const Sample& a, const Sample& b) { return a.slot < b.slot; });
@@ -874,6 +878,13 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
     }
   };
   HitchSamples(samples, tick_freq);
+  if (g_hitches_only) {
+    g_num_hitches.store(0);
+    g_num_gcs.store(0);
+    std::fputc('\n', f);
+    std::fclose(f);
+    return;
+  }
   during(g_hitches, g_num_hitches, "hitches");
   during(g_gcs, g_num_gcs, "garbage collections");
 
@@ -1177,6 +1188,11 @@ void ProfilerMain(void*) {
       if (!item.empty()) g_stacks_always.push_back(item);
       start = end + 1;
     }
+  }
+  g_hitches_only = rex::cvar::GetFlagByName("switch_profile_hitches_only") == "true";
+  if (sample_stacks) {
+    g_samples = new (std::nothrow) Sample[kMaxSamples];
+    if (!g_samples) sample_stacks = false;
   }
   // me2-nx-deko (2026-11-02): the report's period, switch_profile_report_s (default 10 s).
   u64 report_seconds = kReportSeconds;

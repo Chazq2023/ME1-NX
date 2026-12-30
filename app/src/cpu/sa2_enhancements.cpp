@@ -46,6 +46,10 @@ REXCVAR_DEFINE_STRING(switch_profile_stacks_always, "", "SA2 enhancements",
                       "Switch: with switch_profile_stacks_top, also sample these threads at every tick (name substrings, "
                       "comma separated, e.g. \"X82FE7F48,Audio Worker\")")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(switch_profile_hitches_only, false, "SA2 enhancements",
+                    "Switch: with switch_profile_stacks, write only the long frames' stacks (rex_hitches.log), not the "
+                    "whole profile: the writing itself holds the game")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(switch_profile_report, true, "SA2 enhancements",
                     "Switch: the profiler writes its 10-second report to logs/rex/rex_profile.log (false = no file)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);

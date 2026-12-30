@@ -82,6 +82,19 @@ The engine works around Direct3D in two places, both hooked (`d3d/hooks/shader.c
 package's pixel shader itself (`sub_826EAD80`), and for each bound shader state it copies the vertex shader, binds the copy
 to the vertex declaration and strides (`D3DVertexShader_Bind`, `sub_8222F850`) and draws with no declaration set.
 
+## Stutters
+
+`rex_hitches.log` (test builds: `switch_profile_stacks`, `switch_profile_hitches_only`) has the call stacks of every frame
+over 45 ms; `python3 tools/hitch_report.py rex_hitches.log --elf out/deployments/<id>/me1.elf` names the functions. Run 11:
+the first time something happened (a shot, a panel) and every 30 s, the game's own thread was busy in two loops, now
+native (`app/me1_src/me1_native_cpu.cpp`, `me1_native_glyph_packer`, `me1_native_gc`):
+
+- Scaleform's glyph packer (`sub_82B5FE38`), ~80 ms for each movie opened for the first time.
+- Unreal's reachability pass (`sub_82302410`), ~50 ms a garbage collection. The recompiler drops `dcbt` (prefetch); 91
+  functions have it, but the others together are 2.4 % of the game thread's time.
+
+`python3 tools/tests/native_cpu/native_test.py` runs the game's own code for both in an interpreter and compares.
+
 ## Looking into a frame
 
 `banjo_renut_diag_resolve_trace` with `me1_diag_trace_scene_frames = "2,90,91"` (the frames counted from the first tiled
