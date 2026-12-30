@@ -69,8 +69,10 @@ constexpr char kDevice[] = "me1save";
 constexpr char kRoot[] = "me1save:/";
 constexpr char kMarker[] = "me1save:/.from_sd";
 // The same sizes as the forwarder's NACP (tools/nx/build_me2_forwarder.sh), for a save data this code has to create.
-// A save is ~30 KB; the journal bounds what can be written between two commits.
-constexpr s64 kSaveSize = 64ll << 20;
+// The journal bounds what can be written between two commits.
+// ME1-NX (2026-12-30): 128 MB, DAO-NX had 64: Mass Effect's saves are Unreal packages with the whole world's state, not
+// DAO's ~30 KB files, and save data cannot be made larger here once it exists.
+constexpr s64 kSaveSize = 128ll << 20;
 constexpr s64 kJournalSize = 32ll << 20;
 
 std::mutex g_mutex;
