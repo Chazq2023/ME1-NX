@@ -35,7 +35,7 @@ PPCFunc* rex::runtime::ResolveIndirectFunction(uint32_t address) {
 #define GAME(address) \
   extern "C" void __imp__sub_##address(PPCContext& ctx, uint8_t* base) { Fixed<0x##address##u>(ctx, base); }
 GAME(82B5FE38) GAME(82B5F1C0) GAME(82B5F288) GAME(82B5F8D8) GAME(82B60B18) GAME(82302CF0) GAME(823029B8) GAME(82210A50)
-GAME(82303830) GAME(82248CC0) GAME(8230B728) GAME(822FE7B0) GAME(82210970) GAME(82389648)
+GAME(82303830) GAME(82248CC0) GAME(8230B728) GAME(822FE7B0) GAME(82210970) GAME(82389648) GAME(82AC4AF0)
 
 extern "C" void set_game(GameCode f) { g_game = f; }
 extern "C" void set_helpers(int n) { me1_native_gc_helpers = n; }
@@ -46,6 +46,9 @@ extern "C" int native(uint32_t address, uint8_t* base, PPCContext* ctx) {
     case 0x823029B8: sub_823029B8(*ctx, base); return 1;
     case 0x82210970: sub_82210970(*ctx, base); return 1;
     case 0x82389648: sub_82389648(*ctx, base); return 1;
+    case 0x82AC4AF0: sub_82AC4AF0(*ctx, base); return 1;
+    case 0x82AC5400: sub_82AC5400(*ctx, base); return 1;
+    case 0x82AC4A50: sub_82AC4A50(*ctx, base); return 1;
   }
   return 0;
 }

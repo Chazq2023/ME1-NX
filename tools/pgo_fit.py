@@ -60,7 +60,7 @@ def main():
                     continue
                 elif c.startswith('-fprofile-prefix-path='):
                     had_profile = True
-                    cmd.append('-fprofile-prefix-path=' + scratch.replace('/', '\\'))
+                    cmd.append('-fprofile-prefix-path=' + (scratch.replace('/', '\\') if os.name == 'nt' else scratch))
                 else:
                     cmd.append(c)
         if not had_profile:
@@ -72,6 +72,8 @@ def main():
         if r.returncode != 0:
             print('sa2_recomp.%s.cpp: FAILED\n%s' % (n, r.stderr[-3000:]))
             continue
+        if 'profile count data file not found' in r.stderr:   # nothing was compared: not "all of them fit"
+            sys.exit('sa2_recomp.%s.cpp: its .gcda was not found, the profile is not used' % n)
         functions = sum(1 for l in open(src, encoding='utf-8') if l.startswith('DEFINE_REX_FUNC('))
         moved, lost, absent = set(), set(), set()
         for line in r.stderr.splitlines():

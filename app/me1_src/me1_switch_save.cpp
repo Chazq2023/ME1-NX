@@ -16,8 +16,9 @@
 // What moves: saved games (content type 1, with their headers) and the per-game profile settings. DLC (type 2) and the
 // rest of the user data (shader cache, achievements) stay on the SD card. The SDK's ContentManager routes the paths
 // (SetSavedGameRoot) and calls back after each write (container closed, header, thumbnail, delete, profile setting):
-// that is where the save data is committed. A commit fails while a file is still open for writing; it is then tried
-// again every second for a minute (one retry thread for the session), at the next write, and when the game loses focus.
+// the save data is committed a second after that, by a thread of its own (see "Commits" below). A commit fails while a
+// file is still open for writing; it is then tried again every second for a minute, at the next write, and when the
+// game loses focus.
 //
 // First start: with me1_switch_save_copy_sd the saves already on the SD card are copied in (files that are not there
 // yet; the SD copies stay as a backup), then a marker (.from_sd) keeps it from happening again.
@@ -31,7 +32,8 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xam/content_manager.h>
 
-#include <atomic>
+#include "renut_engine/gpu/banjo_renut_tuning.h"  // StartLongLivedThread
+
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -41,7 +43,6 @@
 #include <mutex>
 #include <string>
 #include <system_error>
-#include <thread>
 #include <vector>
 
 REXCVAR_DEFINE_BOOL(me1_switch_save, true, "ME1",
@@ -75,58 +76,76 @@ constexpr char kMarker[] = "me1save:/.from_sd";
 constexpr s64 kSaveSize = 128ll << 20;
 constexpr s64 kJournalSize = 32ll << 20;
 
-std::mutex g_mutex;
-bool g_mounted = false;
-bool g_pending = false;
-std::atomic<bool> g_retrying{false};
-std::atomic<bool> g_stop{false};
-uint64_t g_failures = 0;  // commits after a write that failed (g_mutex)
+// Commits (ME1-NX, 2026-12-30). A commit takes 40 to 370 ms, and Mass Effect saves on its main thread: an autosave is
+// two containers (the save, then the gamer profile), and four commits held the game for 250 ms and more. They are made
+// by a thread of their own now, once the game has finished: kAfterWrite after a container was closed, and not between
+// its creation and its end (kAfterHeader), so a crash in the middle leaves the previous save whole.
+using Clock = std::chrono::steady_clock;
+constexpr auto kAfterWrite = std::chrono::milliseconds(1000);
+constexpr auto kAfterHeader = std::chrono::milliseconds(5000);
+constexpr auto kRetry = std::chrono::milliseconds(1000);
+constexpr uint32_t kMostTries = 60;
 
-bool CommitLocked(const char* what) {
-  if (!g_mounted) return true;
+std::mutex g_commit_mutex;  // held for the length of a commit: never taken by the game's thread
+std::mutex g_mutex;         // the state below, held for moments
+std::condition_variable g_cv;
+bool g_mounted = false;
+bool g_pending = false;   // something was written that is not committed
+bool g_stop = false;
+uint32_t g_tries = 0;     // commits that failed since the last write
+Clock::time_point g_due;  // when the thread commits
+
+bool CommitNow(const char* what) {
+  std::lock_guard<std::mutex> commit(g_commit_mutex);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_mounted || !g_pending) return true;
+    g_pending = false;  // a write from here on asks for another commit
+  }
+  const auto start = Clock::now();
+  rex::filesystem::FlushTimestampStore();
   const Result rc = fsdevCommitDevice(kDevice);
+  const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+  std::lock_guard<std::mutex> lock(g_mutex);
   if (R_SUCCEEDED(rc)) {
-    if (g_pending) REXLOG_INFO("[switch-save] committed ({}), after an earlier failure", what);
-    g_pending = false;
+    REXLOG_INFO("[switch-save] committed in {:.0f} ms ({}{})", ms, what, g_tries ? ", after an earlier failure" : "");
+    g_tries = 0;
     return true;
   }
-  if (!g_pending)
-    REXLOG_WARN("[switch-save] commit after '{}' failed (0x{:X}); tried again", what, rc);
+  // A file still open for writing: again in a second, for a minute; the next write starts anew.
+  if (g_tries++ == 0) REXLOG_WARN("[switch-save] commit ({}) failed (0x{:X}); tried again", what, rc);
+  if (g_tries == kMostTries)
+    REXLOG_ERROR("[switch-save] still not committed after a minute; tried again at the next save");
+  if (!g_pending) g_due = Clock::now() + kRetry;
   g_pending = true;
-  if (std::strcmp(what, "retry") != 0) ++g_failures;  // a new write that did not commit
   return false;
 }
 
-std::condition_variable g_retry_cv;
-
-// One retry thread for the session, started at the first failed commit (g_mutex held). Never detached and never
-// destroyed (2026-11-01 crash: libnx's pthreads have no pthread_detach, so std::thread::detach() threw ENOSYS and the
-// game terminated; a joinable std::thread destroyed at exit would terminate too): the object is left allocated.
-void StartRetries() {
-  g_retry_cv.notify_one();
-  if (g_retrying.exchange(true)) return;
-  new std::thread([] {
-    std::unique_lock<std::mutex> lock(g_mutex);
-    uint64_t seen = 0;
-    while (!g_stop.load()) {
-      // Until a commit fails that this thread has not tried to repair yet.
-      g_retry_cv.wait(lock, [&] { return (g_pending && g_failures != seen) || g_stop.load(); });
-      seen = g_failures;
-      // Once a second for a minute; later writes commit on their own (and wake this again if they fail).
-      for (int i = 0; i < 60 && g_pending && !g_stop.load(); ++i) {
-        g_retry_cv.wait_for(lock, std::chrono::seconds(1), [] { return g_stop.load(); });
-        if (g_pending) CommitLocked("retry");
-      }
-      seen = g_failures;
-      if (g_pending && !g_stop.load())
-        REXLOG_ERROR("[switch-save] still not committed after a minute; tried again at the next save");
+// The thread of the commits, started with the save data and never ended (libnx has no pthread_detach).
+void CommitThread() {
+  std::unique_lock<std::mutex> lock(g_mutex);
+  for (;;) {
+    g_cv.wait(lock, [] { return (g_pending && g_tries < kMostTries) || g_stop; });
+    if (g_stop) return;
+    const auto now = Clock::now();
+    if (now < g_due) {
+      g_cv.wait_for(lock, g_due - now);  // the time may have moved: looked at again
+      continue;
     }
-  });
+    lock.unlock();
+    CommitNow("after a save");
+    lock.lock();
+  }
 }
 
 void Written(const char* what) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (!CommitLocked(what)) StartRetries();
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_pending = true;
+    g_tries = 0;
+    g_due = Clock::now() + (std::strcmp(what, "header") == 0 ? Clock::duration(kAfterHeader) : Clock::duration(kAfterWrite));
+  }
+  g_cv.notify_one();
 }
 
 std::string Trimmed(std::string s) {
@@ -352,20 +371,20 @@ void Setup(rex::Runtime* runtime) {
   // dunwall-nx (2026-11-10): the save data's file system keeps no file times (stat gives 0: the saves showed
   // 1970-01-01); they are kept in a file of the save data, committed with the saves.
   rex::filesystem::SetTimestampStore(kRoot, std::string(kRoot) + ".rex_times");
+  banjo::renut_gpu::StartLongLivedThread(&CommitThread, 128u << 10);
   content->SetSavedGameRoot(kRoot, Written);
   REXLOG_INFO("[switch-save] saves of '{}' in the console's save data of {:016X}", nickname, program);
 }
 
-void CommitPending() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_pending) CommitLocked("focus lost");
-}
+void CommitPending() { CommitNow("focus lost"); }
 
 void Shutdown() {
-  g_stop.store(true);
-  g_retry_cv.notify_all();
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_pending) CommitLocked("shutdown");
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_stop = true;
+  }
+  g_cv.notify_all();
+  CommitNow("shutdown");
 }
 
 #else

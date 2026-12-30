@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The game's own PowerPC code against the native versions (app/me1_src/me1_native_cpu.cpp), on random data.
 
-  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 15] [--only gc|purge|packer|objects|names]
+  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 15] [--only gc|purge|packer|objects|names|copies]
 
 The game's code comes from the user's own copy (out/default_image.bin, made by the codegen) and runs in ppcrun.py. The
 same start is laid out in two copies of the console's memory; in one the game's function runs, in the other the hook,
@@ -53,7 +53,7 @@ class Mem:
 ONE, TWO = Mem(), Mem()
 
 
-def compare(lib, address, args, stubs, what, limit=3_000_000, outside=(), tidy=lambda m: None, again=lambda m: False):
+def compare(lib, address, args, stubs, what, limit=3_000_000, outside=(), tidy=lambda m: None, again=lambda m: False, heap=(HEAP, HEAP + SIZE)):
     """Runs the function both ways on ONE and TWO (laid out the same) and compares them."""
     regs = [0] * 32; regs[1] = STACK; regs[13] = 0x70020000
     for i, v in enumerate(args): regs[3 + i] = v
@@ -79,7 +79,7 @@ def compare(lib, address, args, stubs, what, limit=3_000_000, outside=(), tidy=l
     assert ctx.r1.u64 == STACK, 'stack pointer'
     assert ONE.calls == TWO.calls, (what, 'calls', ONE.calls[:9], TWO.calls[:9])
     tidy(ONE); tidy(TWO)
-    for lo, hi in ((HEAP, HEAP + SIZE), GLOBALS):
+    for lo, hi in (heap, GLOBALS):
         x, y = bytearray(ONE.m[lo:hi]), bytearray(TWO.m[lo:hi])
         for o in outside:
             if lo <= o < hi: x[o - lo:o - lo + 4] = y[o - lo:o - lo + 4]
@@ -320,6 +320,21 @@ def names_case(rnd, lib):
     return done, count[id(ONE)]
 
 
+def copies_case(rnd, lib):
+    random.seed(rnd.random())
+    data = random.randbytes(0x3000); at = HEAP + 0x100000
+    for m in (ONE, TWO): m.begin(); m.m[at:at + len(data)] = data
+    copied = 0
+    for _ in range(24):
+        n = rnd.choice((rnd.randint(0, 40), rnd.randint(0, 300), rnd.randint(0, 1500))); f = rnd.choice((0x82AC4AF0, 0x82AC5400, 0x82AC4A50))
+        odd = lambda: rnd.choice((0, 0, 4, 8, rnd.randint(0, 127)))
+        a = at + 0x800 + odd(); b = rnd.choice((at + 0x1800 + odd(), at + 0x800 + odd(), a + rnd.randint(-40, 40)))
+        args = (a, rnd.getrandbits(32) if f == 0x82AC4A50 else b, n)
+        one, two = compare(lib, f, args, {}, '%08X(%X, %X, %d)' % (f, *args), heap=(at, at + len(data)))
+        assert u32(one) == u32(two) == a, 'what is returned'; copied += n
+    return 24, copied
+
+
 def main():
     with tempfile.TemporaryDirectory() as t:
         so = os.path.join(t, 'native.dylib')
@@ -331,7 +346,8 @@ def main():
         for name, case, say in (('gc', gc_case, '{} objects, {} unreachable, {} destroyed; {} passes with helpers'),
                                 ('purge', purge_case, '{} places, {} deleted; {} times gone on with in the next frame'),
                                 ('packer', pack_case, '{} rectangles placed, {} times no room'),
-                                ('objects', objects_case, '{} objects, {} found'), ('names', names_case, '{} lookups, {} names')):
+                                ('objects', objects_case, '{} objects, {} found'), ('names', names_case, '{} lookups, {} names'),
+                                ('copies', copies_case, '{} calls, {} bytes')):
             if A.only not in ('', name): continue
             if name == 'packer':
                 n = ctypes.c_int(0); bad = lib.packer_memory(A.first, 3000, ctypes.byref(n))

@@ -10,6 +10,7 @@
  */
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <queue>
 #include <string>
@@ -632,6 +633,14 @@ X_RESULT ContentManager::CloseContent(const std::string_view root_name) {
 
   REXSYS_INFO("[save] close '{}' (root {}) in {} -> {}", name, root_name,
               rex::path_to_utf8(path), ThatHasInside(path));
+  {
+    // ME1-NX (2026-12-30): the share of the writes in what a save takes (the game saves on its main thread).
+    static std::atomic<uint64_t> calls{0}, bytes{0}, ns{0};
+    const rex::filesystem::WriteTotals now = rex::filesystem::GetWriteTotals();
+    const uint64_t c = now.calls - calls.exchange(now.calls), b = now.bytes - bytes.exchange(now.bytes),
+                   n = now.nanoseconds - ns.exchange(now.nanoseconds);
+    if (c) REXSYS_INFO("[save]   {} write(s), {} KB in {:.1f} ms", c, b >> 10, double(n) / 1e6);
+  }
   CopyForTheUser(name, path);
   if (IsSavedGame(content_type)) {
     NotifySavedGameWritten("close");

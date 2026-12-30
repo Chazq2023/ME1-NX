@@ -130,9 +130,18 @@ std::vector<FileInfo> ListFiles(const std::filesystem::path& path);
 // 0, which the games show as 1970-01-01). Under 'root', a file written through a FileHandle gets the time it was closed
 // (and its folders up to 'root' too), kept in 'store' (a file under 'root', hidden from listings); GetInfo and ListFiles
 // give these times where stat has none. POSIX only (no-ops elsewhere).
+// ME1-NX (2026-12-30): the store is written by FlushTimestampStore (before the save data's commit), not after every
+// file: rewriting it on the save data cost the game's thread tens of milliseconds a file.
 void SetTimestampStore(const std::string& root, const std::string& store);
+void FlushTimestampStore();
 // A renamed file or folder under the store's root keeps its time (host_path_entry.cpp).
 void RenameTimestamp(const std::filesystem::path& from, const std::filesystem::path& to);
+
+// ME1-NX (2026-12-30): what the game wrote through file handles since the start (POSIX only), for the saves' log line.
+struct WriteTotals {
+  uint64_t calls = 0, bytes = 0, nanoseconds = 0;
+};
+WriteTotals GetWriteTotals();
 
 #if REX_PLATFORM_ANDROID
 void AndroidInitialize();

@@ -12,8 +12,8 @@ namespace me1::switch_save {
 // PC, from hbmenu / title takeover, or with me1_switch_save = false (the saves stay on the SD card).
 void Setup(rex::Runtime* runtime);
 
-// A commit that failed (a save file was still open for writing) is tried again; called when the game loses focus
-// (HOME menu), where it may be closed.
+// Commits at once what was saved in the last second or could not be committed; called when the game loses focus (HOME
+// menu), where it may be closed.
 void CommitPending();
 
 void Shutdown();

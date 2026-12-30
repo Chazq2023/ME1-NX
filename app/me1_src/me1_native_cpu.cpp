@@ -11,12 +11,18 @@
 // - sub_82210970, 30 ms: the next object of a class among all 64,000, when a script asks. me1_object_names.h.
 // - sub_82389648, 27 ms in one frame of a dialogue: the number of a name. me1_object_names.h.
 //
+// And what every thread does all the time: sub_82AC4AF0, sub_82AC5400 and sub_82AC4A50 are the game's memcpy, memmove and
+// memset. The profile of run 16 has the first as the most executed function of the game (8.5 % of all that was counted),
+// the samples of run 11 as the largest of the game's thread (4 % of its work): eight bytes at a time, and one at a time
+// from an odd address.
+//
 // All give what the game's own code gives; tools/tests/native_cpu runs that code (the PowerPC of the user's copy, in a
 // small interpreter) and this file on the same memory and compares.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -58,6 +64,7 @@ REX_EXTERN(__imp__sub_82B5F288);  // its list of anchors gets another size
 REX_EXTERN(__imp__sub_82B5F8D8);  // one anchor less
 REX_EXTERN(__imp__sub_82B60B18);  // the glyphs of one font texture
 REX_EXTERN(__imp__sub_82302CF0);  // UObject::CollectGarbage
+REX_EXTERN(__imp__sub_82AC4AF0);  // memcpy
 REX_EXTERN(__imp__sub_823029B8);  // UObject::IncrementalPurgeGarbage
 REX_EXTERN(__imp__sub_82210A50);  // UClass::StaticClass
 REX_EXTERN(__imp__sub_82303830);  // UClass::AssembleReferenceTokenStream
@@ -471,3 +478,26 @@ REX_HOOK_RAW(sub_82389648) {
   }
   __imp__sub_82389648(ctx, base);
 }
+
+// ---- copies ----
+
+namespace {
+uint8_t* At(uint8_t* base, uint32_t va) { return base + va + (va >= 0xE0000000u ? 0x1000u : 0u); }  // REX_RAW_ADDR
+}
+
+// void* memcpy(void* to, const void* from, size_t bytes). It copies upwards: where the end of `from` is overwritten before
+// it is read, the game's own code gives what the game expects.
+REX_HOOK_RAW(sub_82AC4AF0) {
+  const uint32_t to = ctx.r3.u32, from = ctx.r4.u32, bytes = ctx.r5.u32;
+  if (to > from && to - from < bytes) {
+    __imp__sub_82AC4AF0(ctx, base);
+    return;
+  }
+  std::memmove(At(base, to), At(base, from), bytes);
+}
+
+// void* memmove(void* to, const void* from, size_t bytes)
+REX_HOOK_RAW(sub_82AC5400) { std::memmove(At(base, ctx.r3.u32), At(base, ctx.r4.u32), ctx.r5.u32); }
+
+// void* memset(void* to, int value, size_t bytes)
+REX_HOOK_RAW(sub_82AC4A50) { std::memset(At(base, ctx.r3.u32), int(ctx.r4.u32 & 0xFF), ctx.r5.u32); }

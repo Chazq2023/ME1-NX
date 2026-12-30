@@ -41,13 +41,19 @@ def run(img,fn,args,mem,limit=4000,fargs=(),calls=None,regs=None):
         elif op==26: g[ra]=g[rt]^ui
         elif op==27: g[ra]=g[rt]^(ui<<16)
         elif op in(28,29): g[ra]=g[rt]&(ui if op==28 else ui<<16); cmpset(0,s(g[ra],32),0)
-        elif op==32: g[rt]=mem.load(ea,4)
-        elif op==34: g[rt]=mem.load(ea,1)
+        elif op in(32,33):
+            g[rt]=mem.load(ea,4)
+            if op==33: g[ra]=ea
+        elif op in(34,35):
+            g[rt]=mem.load(ea,1)
+            if op==35: g[ra]=ea
         elif op==40: g[rt]=mem.load(ea,2)
         elif op==42: g[rt]=s(mem.load(ea,2),16)&M
         elif op==36: mem.store(ea,4,g[rt])
         elif op==37: mem.store(ea,4,g[rt]); g[ra]=ea
-        elif op==38: mem.store(ea,1,g[rt])
+        elif op in(38,39):
+            mem.store(ea,1,g[rt])
+            if op==39: g[ra]=ea
         elif op==44: mem.store(ea,2,g[rt])
         elif op==48: f[rt]=struct.unpack('>f',struct.pack('>I',mem.load(ea,4)))[0]; raw.pop(rt,0)
         elif op==50: v=mem.load(ea,8); raw[rt]=v; f[rt]=bf(v)
@@ -55,10 +61,12 @@ def run(img,fn,args,mem,limit=4000,fargs=(),calls=None,regs=None):
         elif op==54: mem.store(ea,8,raw.get(rt,fb(f[rt])) if rt in raw else fb(f[rt]))
         elif op==58: 
             ea=((g[ra] if ra else 0)+s(w&0xfffc,16))&0xffffffff
-            g[rt]=mem.load(ea,8) if (w&3)==0 else s(mem.load(ea,4),32)&M
-            assert w&3 in(0,2)
+            assert w&3 in(0,1,2)
+            g[rt]=mem.load(ea,8) if (w&3)!=2 else s(mem.load(ea,4),32)&M
+            if w&3==1: g[ra]=ea
         elif op==62:
-            ea=((g[ra] if ra else 0)+s(w&0xfffc,16))&0xffffffff; assert w&3==0,'stdu'; mem.store(ea,8,g[rt])
+            ea=((g[ra] if ra else 0)+s(w&0xfffc,16))&0xffffffff; assert w&3 in(0,1); mem.store(ea,8,g[rt])
+            if w&3==1: g[ra]=ea
         elif op in(20,21):
             r=rotl32(g[rt],rb); m=mask32((w>>6)&31,(w>>1)&31)
             g[ra]=(g[ra]&~m&M)|(r&m) if op==20 else r&m
@@ -87,8 +95,9 @@ def run(img,fn,args,mem,limit=4000,fargs=(),calls=None,regs=None):
         elif op==19:
             xo=(w>>1)&0x3ff
             if xo==16:
-                bo=rt; ok=bool(bo&16) or cr[ra]==((bo>>3)&1)
-                if ok: return g[3],f
+                bo=rt; ok=1
+                if not bo&4: ctr=(ctr-1)&0xffffffff; ok=(ctr!=0)!=bool(bo&2)
+                if ok and (bo&16 or cr[ra]==((bo>>3)&1)): return g[3],f
             elif xo==528:
                 bo=rt; assert bo&16
                 if w&1: call(ctr&~3)

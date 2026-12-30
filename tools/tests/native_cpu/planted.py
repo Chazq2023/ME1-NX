@@ -9,7 +9,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 ap = argparse.ArgumentParser()
 ap.add_argument('--image', default=os.path.join(ROOT, 'out/default_image.bin'))
 ap.add_argument('--seconds', type=float, default=25)
-ap.add_argument('--only', default='', help='one part: gc, purge, packer, objects, names')
+ap.add_argument('--only', default='', help='one part: gc, purge, packer, objects, names, copies')
 A = ap.parse_args()
 GC, PACK, NAMES, HOOKS = 'me1_gc_mark.h', 'me1_rect_packer.h', 'me1_object_names.h', 'me1_native_cpu.cpp'
 MISTAKES = (   # part, file, what is there, what is put in its place
@@ -36,6 +36,11 @@ MISTAKES = (   # part, file, what is there, what is put in its place
     ('names', NAMES, "|| n == 1)) {", ")) {"),
     ('names', NAMES, 'if (c == 255) return 159;', ''),
     ('names', NAMES, 'number = v + 1;', 'number = v;'),
+    ('copies', HOOKS, 'to > from && to - from < bytes', 'false'),
+    ('copies', HOOKS, 'to > from && to - from < bytes', 'to > from && to - from + 1 < bytes'),
+    ('copies', HOOKS, 'At(base, from), bytes);', 'At(base, from), bytes & ~1u);'),
+    ('copies', HOOKS, 'At(base, ctx.r4.u32), ctx.r5.u32);', 'At(base, ctx.r4.u32), ctx.r5.u32 + 1);'),
+    ('copies', HOOKS, 'int(ctx.r4.u32 & 0xFF), ctx.r5.u32)', '0, ctx.r5.u32)'),
 )
 
 

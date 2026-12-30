@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <iostream>
@@ -229,8 +231,8 @@ bool CreateEmptyFile(const std::filesystem::path& path) {
 }
 
 // dunwall-nx (2026-11-10, SetTimestampStore): the times of the files under a root whose file system keeps none.
-// The store is text, one "<FILETIME> <path under the root>" line a file, rewritten whole after each write (a few
-// dozen lines: the saves and their folders).
+// The store is text, one "<FILETIME> <path under the root>" line a file, rewritten whole (a few dozen lines: the saves
+// and their folders) by FlushTimestampStore.
 namespace {
 struct TimeStore {
   std::mutex mutex;
@@ -238,6 +240,7 @@ struct TimeStore {
   std::string store;  // e.g. "me2save:/.rex_times"
   std::string store_name;
   std::unordered_map<std::string, uint64_t> times;  // path under the root -> FILETIME
+  bool changed = false;                             // since the store was written
 };
 TimeStore& Times() {
   static TimeStore t;
@@ -255,20 +258,6 @@ std::string UnderRoot(const TimeStore& t, const std::filesystem::path& path) {
   return s.substr(t.root.size());
 }
 
-void SaveLocked(const TimeStore& t) {
-  std::string text;
-  for (const auto& [rel, ft] : t.times) {
-    text += std::to_string(ft);
-    text += ' ';
-    text += rel;
-    text += '\n';
-  }
-  if (FILE* f = fopen(t.store.c_str(), "wb")) {
-    fwrite(text.data(), 1, text.size(), f);
-    fclose(f);
-  }
-}
-
 // A file under the root was written: it and its folders up to the root get the time now (the console's clock).
 void RecordWrite(const std::filesystem::path& path) {
   TimeStore& t = Times();
@@ -282,7 +271,7 @@ void RecordWrite(const std::filesystem::path& path) {
     if (slash == std::string::npos) break;
     rel.resize(slash);
   }
-  SaveLocked(t);
+  t.changed = true;
 }
 
 // The stored time of a path with no time of its own (0 when there is none).
@@ -360,7 +349,43 @@ void RenameTimestamp(const std::filesystem::path& from, const std::filesystem::p
   }
   if (moved.empty()) return;
   for (auto& [k, v] : moved) t.times[k] = v;
-  SaveLocked(t);
+  t.changed = true;
+}
+
+void FlushTimestampStore() {
+  TimeStore& t = Times();
+  std::string text, store;
+  {
+    // Only the text is made under the lock: the game's thread takes it when it closes a file.
+    std::lock_guard<std::mutex> lock(t.mutex);
+    if (t.root.empty() || !t.changed) return;
+    t.changed = false;
+    store = t.store;
+    for (const auto& [rel, ft] : t.times) {
+      text += std::to_string(ft);
+      text += ' ';
+      text += rel;
+      text += '\n';
+    }
+  }
+  bool ok = false;
+  if (FILE* f = fopen(store.c_str(), "wb")) {
+    ok = fwrite(text.data(), 1, text.size(), f) == text.size();
+    ok = fclose(f) == 0 && ok;
+  }
+  if (!ok) {
+    std::lock_guard<std::mutex> lock(t.mutex);
+    t.changed = true;
+  }
+}
+
+namespace {
+std::atomic<uint64_t> g_write_calls{0}, g_write_bytes{0}, g_write_ns{0};
+}  // namespace
+
+WriteTotals GetWriteTotals() {
+  return {g_write_calls.load(std::memory_order_relaxed), g_write_bytes.load(std::memory_order_relaxed),
+          g_write_ns.load(std::memory_order_relaxed)};
 }
 
 class PosixFileHandle : public FileHandle {
@@ -384,7 +409,13 @@ class PosixFileHandle : public FileHandle {
   }
   bool Write(size_t file_offset, const void* buffer, size_t buffer_length,
              size_t* out_bytes_written) override {
+    const auto start = std::chrono::steady_clock::now();
     ssize_t out = pwrite(handle_, buffer, buffer_length, file_offset);
+    g_write_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now() - start).count()),
+                         std::memory_order_relaxed);
+    g_write_calls.fetch_add(1, std::memory_order_relaxed);
+    g_write_bytes.fetch_add(out > 0 ? uint64_t(out) : 0, std::memory_order_relaxed);
     if (out < 0) {
       *out_bytes_written = 0;
       return false;
