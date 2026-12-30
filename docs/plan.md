@@ -47,6 +47,10 @@ only; it writes `me1_hook_map.h`, whose hashes the device creation hook checks a
 - **Predicated tiling** (`BeginTiling` `sub_827585F0`, `EndTiling` `sub_82758B88`): the engine draws its scene with 2x
   MSAA in two tiles, 1280x512 and 1280x208. As in DAO, the renderer draws it once, whole and single-sample.
 - The engine asks for presentation interval 2: its own 30 fps lock.
+- **High-precision blending** (`sub_82220CE0` and the three after it, one a target) rewrites the bound surface's own
+  header: colour format 3 (7e3) becomes 12, 2 becomes 10, the same pixels blended with more bits. The game switches it on
+  its HDR scene within a frame, and the render thread reads the header a little later, so either can be found there:
+  `ColorInfoFormat` (`render/format.h`) makes them one.
 - Occlusion queries: Unreal's reader (`sub_826E7C98`) loops up to 100,000 times until the answer is there, then divides
   the count by the samples a pixel.
 

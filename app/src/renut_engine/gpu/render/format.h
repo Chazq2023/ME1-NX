@@ -131,9 +131,29 @@ enum class GpuColorFormat : u32 {
   Fmt16_16_16_16 = 5,
   Fmt16_16_Float = 6,
   Fmt16_16_16_16_Float = 7,
+  Fmt2_10_10_10_As10_10_10_10 = 10,           // 2 with high-precision blending (ColorInfoFormat)
+  Fmt2_10_10_10_Float_As16_16_16_16 = 12,     // 3 with high-precision blending
   Fmt32_Float = 14,
   Fmt32_32_Float = 15,
 };
+
+// ME1-NX (2026-12-30, run 5): the format of a color info word, without high-precision blending. Direct3D's
+// SetRenderState_HighPrecisionBlendEnable (0x82220CE0 and the three after it) rewrites the bound surface's own header
+// between 2 and 10, 3 and 12: the same pixels in EDRAM, blended with more bits, and Mass Effect switches it on its HDR
+// scene within a frame. The host targets blend in 16 bits a channel either way, so both are one view. (12 had no entry
+// in ColorTargetFormat: the scene went to an 8-bit target whenever the render thread read the header with it set, and
+// the title screen jumped between the right picture and one cut off at white.)
+constexpr GpuColorFormat ColorInfoFormat(u32 color_info) {
+  const u32 format = (color_info >> 16) & 0xF;
+  return GpuColorFormat(format == 10 ? 2 : format == 12 ? 3 : format);
+}
+
+// The color info word with that format in it.
+constexpr u32 CanonicalColorInfo(u32 color_info) {
+  return (color_info & ~0xF0000u) | (u32(ColorInfoFormat(color_info)) << 16);
+}
+static_assert(CanonicalColorInfo(0x000C02D0) == 0x000302D0 && CanonicalColorInfo(0x000A02D0) == 0x000202D0 &&
+              CanonicalColorInfo(0x000302D0) == 0x000302D0 && CanonicalColorInfo(0x03F005A0) == 0x03F005A0);
 
 plume::RenderFormat ColorTargetFormat(GpuColorFormat format);
 plume::RenderFormat DepthTargetFormat();

@@ -247,7 +247,7 @@ void DropUiStarter(uint64_t bad, uint64_t bad_ps, u32 run_va, u32 target_va, u32
 
 // A colour target the final pass may draw into: the game's screen size, single-sample, 8-bit or 10-bit unorm.
 bool UiScreenTarget(u32 size_word, u32 info_word, u32 color_info) {
-  const auto format = GpuColorFormat((color_info >> 16) & 0xF);
+  const auto format = ColorInfoFormat(color_info);
   return d3d::SurfaceWidth(size_word) == GuestScreenWidth() && d3d::SurfaceHeight(size_word) == 720 &&
          ((info_word >> 16) & 3) == 0 &&
          (format == GpuColorFormat::Fmt8_8_8_8 || format == GpuColorFormat::Fmt8_8_8_8_Gamma ||
@@ -413,7 +413,7 @@ bool BuildTarget(HostSurface &surface, const d3d::SurfaceDesc &desc, uint32_t mi
   surface.size_word = desc.Size;
   surface.info_word = desc.SurfaceInfo;
   surface.format_word = desc.Format;
-  surface.color_info = desc.ColorInfo;
+  surface.color_info = CanonicalColorInfo(desc.ColorInfo);  // ME1-NX (2026-12-30): one view, whatever the blending
   surface.width = std::max(d3d::SurfaceWidth(surface.size_word), min_width);
   surface.height = std::max(d3d::SurfaceHeight(surface.size_word), min_height);
   surface.scale = scale;

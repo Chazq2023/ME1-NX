@@ -184,7 +184,7 @@ RenderScale SurfaceRenderScale(const d3d::SurfaceDesc &desc, RenderScale resolut
 plume::RenderFormat SurfaceColorFormat(const d3d::SurfaceDesc &desc) {
   // MGR's format is the one in its resource header. N&B's size-based format
   // override is not justified for MGR's post effects.
-  return ColorTargetFormat(GpuColorFormat((u32(desc.ColorInfo) >> 16) & 0xF));
+  return ColorTargetFormat(ColorInfoFormat(u32(desc.ColorInfo)));
 }
 
 uint32_t MinAnisotropy() {

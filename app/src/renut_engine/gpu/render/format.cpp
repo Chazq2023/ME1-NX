@@ -5,7 +5,9 @@
 
 #include "renut_engine/gpu/backend/backend.h"      // banjo-nx (2026-10-19): IsDeko3D
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // banjo-nx (2026-10-19): Depth24On
+#include "renut_engine/gpu/log.h"
 
+#include <atomic>
 #include <cstring>
 
 namespace renut::gpu {
@@ -16,8 +18,10 @@ plume::RenderFormat ColorTargetFormat(GpuColorFormat format) {
   case GpuColorFormat::Fmt8_8_8_8_Gamma:
     return plume::RenderFormat::R8G8B8A8_UNORM;
   case GpuColorFormat::Fmt2_10_10_10:
+  case GpuColorFormat::Fmt2_10_10_10_As10_10_10_10:  // ME1-NX (2026-12-30): see ColorInfoFormat
     return plume::RenderFormat::R16G16B16A16_UNORM;
   case GpuColorFormat::Fmt2_10_10_10_Float:
+  case GpuColorFormat::Fmt2_10_10_10_Float_As16_16_16_16:
   case GpuColorFormat::Fmt16_16_16_16_Float:
     return plume::RenderFormat::R16G16B16A16_FLOAT;
   case GpuColorFormat::Fmt16_16:
@@ -30,8 +34,13 @@ plume::RenderFormat ColorTargetFormat(GpuColorFormat format) {
     return plume::RenderFormat::R32_FLOAT;
   case GpuColorFormat::Fmt32_32_Float:
     return plume::RenderFormat::R32G32_FLOAT;
-  default:
+  default: {
+    // ME1-NX (2026-12-30): never without a word (see ColorInfoFormat).
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 8)
+      RGPU_WARN("Colour target format {} has no host format: drawn into an 8-bit target", u32(format));
     return plume::RenderFormat::R8G8B8A8_UNORM;
+  }
   }
 }
 
