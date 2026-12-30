@@ -41,6 +41,7 @@ MISTAKES = (   # part, file, what is there, what is put in its place
     ('copies', HOOKS, 'At(base, from), bytes);', 'At(base, from), bytes & ~1u);'),
     ('copies', HOOKS, 'At(base, ctx.r4.u32), ctx.r5.u32);', 'At(base, ctx.r4.u32), ctx.r5.u32 + 1);'),
     ('copies', HOOKS, 'int(ctx.r4.u32 & 0xFF), ctx.r5.u32)', '0, ctx.r5.u32)'),
+    ('copies', HOOKS, '  return base + va;\n', '  return base + va + (va >= 0xE0000000u ? 0x1000u : 0u);\n'),
 )
 
 

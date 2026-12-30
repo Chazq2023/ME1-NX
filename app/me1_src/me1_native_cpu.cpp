@@ -482,7 +482,15 @@ REX_HOOK_RAW(sub_82389648) {
 // ---- copies ----
 
 namespace {
-uint8_t* At(uint8_t* base, uint32_t va) { return base + va + (va >= 0xE0000000u ? 0x1000u : 0u); }  // REX_RAW_ADDR
+// Where the generated code finds an address (its REX_RAW_ADDR). The physical pages from 0xE0000000 on are 4 KB further only
+// where the host maps memory in 64 KB steps, which the Switch does not (run 17: with the 4 KB there, the shaders the game
+// makes at its start were copied beside their place, and it crashed).
+uint8_t* At(uint8_t* base, uint32_t va) {
+#if REX_PLATFORM_WIN32 || (REX_PLATFORM_MAC && REX_ARCH_ARM64)
+  if (va >= 0xE0000000u) va += 0x1000u;
+#endif
+  return base + va;
+}
 }
 
 // void* memcpy(void* to, const void* from, size_t bytes). It copies upwards: where the end of `from` is overwritten before

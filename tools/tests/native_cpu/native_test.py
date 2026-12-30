@@ -322,7 +322,8 @@ def names_case(rnd, lib):
 
 def copies_case(rnd, lib):
     random.seed(rnd.random())
-    data = random.randbytes(0x3000); at = HEAP + 0x100000
+    data = random.randbytes(0x3000)
+    at = rnd.choice((HEAP + 0x100000, 0xA0100000, 0xE0100000, 0xFFCF0000))   # the heap and the views of physical memory
     for m in (ONE, TWO): m.begin(); m.m[at:at + len(data)] = data
     copied = 0
     for _ in range(24):
