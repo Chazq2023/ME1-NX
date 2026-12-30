@@ -18,6 +18,7 @@
 // occlusion culling off and on every 4 s; run 27's build hid every queried object instead, and had a "Filtering" test,
 // 20, that showed no cost). Save applies it for this session only: it is never written to me1.toml. Round 31: a third
 // test, "CPU waits" (21: the game thread's polling with and without the SDK's yield back-off, switch_main_core_spin).
+// ME1-NX (2026-12-30): that row is out for the release; banjo_renut_ab_target in me1.toml still runs the tests.
 //
 // 2026-12-29 (the user: "We also wanted to add dynamic resolution", "this should be an on/off toggle in our settings"):
 // a "Dynamic resolution" row (me1_dynamic_resolution, me1_dynamic_resolution.cpp: down to 480p handheld / 540p docked
@@ -75,7 +76,6 @@ REXCVAR_DEFINE_BOOL(me1_show_fps, false, "ME1",
 REXCVAR_DECLARE(int32_t, me1_renut_shadow_quality);    // renut_engine/gpu/render/graphics_options.cpp
 REXCVAR_DECLARE(int32_t, sa2_render_height_handheld);  // me/sa2_render_mode.cpp
 REXCVAR_DECLARE(int32_t, sa2_render_height_docked);
-REXCVAR_DECLARE(int32_t, banjo_renut_ab_target);  // renut_engine/gpu/banjo_renut_tuning.cpp
 REXCVAR_DECLARE(bool, me1_dynamic_resolution);     // me1_dynamic_resolution.cpp
 REXCVAR_DECLARE(bool, me2_renut_fxaa);             // renut_engine/gpu/render/textures.cpp
 REXCVAR_DECLARE(double, audio_boost_db);           // the SDK's audio/downmix.cpp
@@ -125,20 +125,6 @@ struct Boost {
 };
 constexpr Boost kBoosts[] = {{"Off##boost", 0, "off"}, {"Medium##boost", 6, "+6 dB"}, {"High##boost", 10, "+10 dB"}};
 
-// The performance tests (banjo_renut_ab_target): each switches its part off and on every 4 s (banjo_renut_ab_s) and the
-// log's "[renut A/B]" line compares the two halves.
-struct PerfTest {
-  const char* label;
-  int32_t target;
-  const char* name;
-};
-constexpr PerfTest kPerfTests[] = {
-    {"Off##perf", 0, "off"},
-    {"Culling##perf", 19, "culling (real occlusion culling off and on)"},
-    // Round 31 (2026-12-29): the game thread's waits for its jobs and the render thread without the yield back-off.
-    {"CPU waits##perf", 21, "CPU waits (the game thread's polling back-off on and off)"},
-};
-
 struct Choices {
   int shadow = 0;          // me1_renut_shadow_quality: 0 normal, 1 low
   int32_t handheld = 540;  // sa2_render_height_handheld
@@ -147,11 +133,9 @@ struct Choices {
   bool dynamic = false;    // me1_dynamic_resolution
   bool fxaa = true;        // me2_renut_fxaa
   int32_t boost_db = 0;    // audio_boost_db
-  int32_t perf_test = 0;   // banjo_renut_ab_target: applied, never written
 
   static Choices Current() {
     Choices c;
-    c.perf_test = REXCVAR_GET(banjo_renut_ab_target);
     c.shadow = REXCVAR_GET(me1_renut_shadow_quality) == 1 ? 1 : 0;
     c.handheld = REXCVAR_GET(sa2_render_height_handheld);
     c.docked = REXCVAR_GET(sa2_render_height_docked);
@@ -341,7 +325,7 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
     ImFont* const font = LargeFont(io);
     ImFont* const small_font = SmallFont(io);
     const float unit = io.DisplaySize.y / 720.0f;
-    const ImVec2 window_size(920.0f * unit, 708.0f * unit);  // eight rows and the help text above Save
+    const ImVec2 window_size(920.0f * unit, 650.0f * unit);  // seven rows and the help text above Save
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(window_size);
@@ -353,7 +337,7 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * unit);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f * unit);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * unit);
-    // 7 high: eight rows of 44 + 2 x 7 from y 74 end at 538; three lines of help text end near 612, Save starts at 626.
+    // 7 high: seven rows of 44 + 2 x 7 from y 74 end at 480; three lines of help text end near 554, Save starts at 568.
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f * unit, 7.0f * unit));
     ImGui::Begin("##me1-options", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -368,7 +352,7 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
     ImGui::Spacing();
 
     const float label_width = 330.0f * unit;  // "Resolution handheld" is ~276 px at 30 px
-    const ImVec2 button(118.0f * unit, 44.0f * unit);  // 44 high: eight rows, the help text and Save fit in 708
+    const ImVec2 button(118.0f * unit, 44.0f * unit);  // 44 high: seven rows, the help text and Save fit in 650
 
     Row("Shadows", label_width);
     Choice("Normal##shadow", choices_.shadow == 0, ImVec2(170.0f * unit, button.y), [&] { choices_.shadow = 0; });
@@ -412,14 +396,6 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
     Choice("Hidden##fps", !choices_.fps, button, [&] { choices_.fps = false; });
     ImGui::SameLine();
     Choice("Shown##fps", choices_.fps, button, [&] { choices_.fps = true; });
-
-    Row("Performance test", label_width);
-    for (size_t i = 0; i < std::size(kPerfTests); ++i) {
-      if (i)
-        ImGui::SameLine();
-      Choice(kPerfTests[i].label, choices_.perf_test == kPerfTests[i].target, ImVec2(160.0f * unit, button.y),
-             [&, i] { choices_.perf_test = kPerfTests[i].target; });
-    }
 
     ImGui::Spacing();
     PushFont(small_font);
@@ -502,9 +478,6 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
         REXLOG_WARN("[me1-options] {} = {} not applied", key, value);
     }
     ShowFrameCounter(choices_.fps);
-    // For this session only: not one of the entries written.
-    if (!rex::cvar::SetFlagByName("banjo_renut_ab_target", fmt::format("{}", choices_.perf_test)))
-      REXLOG_WARN("[me1-options] banjo_renut_ab_target = {} not applied", choices_.perf_test);
     std::string error;
     const bool written = !g_config_path.empty() && WriteConfig(g_config_path, entries, error);
     if (g_config_path.empty())
@@ -513,14 +486,10 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
     for (const Boost& boost : kBoosts)
       if (boost.db == choices_.boost_db)
         boost_name = boost.name;
-    const char* perf_name = "?";
-    for (const PerfTest& test : kPerfTests)
-      if (test.target == choices_.perf_test)
-        perf_name = test.name;
     REXLOG_INFO("[me1-options] saved: shadows {}, handheld {}p, TV {}p, FXAA {}, dynamic resolution {}, audio boost {}, "
-                "frame rate {}, performance test {}; {}",
+                "frame rate {}; {}",
                 choices_.shadow ? "low" : "normal", choices_.handheld, choices_.docked, choices_.fxaa ? "on" : "off",
-                choices_.dynamic ? "on" : "off", boost_name, choices_.fps ? "shown" : "hidden", perf_name,
+                choices_.dynamic ? "on" : "off", boost_name, choices_.fps ? "shown" : "hidden",
                 written ? "written to " + g_config_path.string() : "NOT written: " + error);
     error_ = written ? std::string() : error;
     return written;

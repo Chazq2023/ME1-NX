@@ -610,7 +610,9 @@ std::unique_ptr<plume::RenderShader> CreateGameShader(plume::RenderDevice *devic
 void InstallShaderCache() {
   // The back end's messages into this log (plume writes them to stderr otherwise), and into deko3d.log next to the NRO,
   // flushed at each line: the log's buffer is lost when the process dies.
-  static FILE *diag = std::fopen(NextToExecutable("deko3d.log").string().c_str(), "w");
+  // ME1-NX (2026-12-30): only with the log on (log_to_file): a release writes neither.
+  static FILE *diag =
+      REXCVAR_GET(log_to_file) ? std::fopen(NextToExecutable("deko3d.log").string().c_str(), "w") : nullptr;
   static std::mutex diag_mutex;
   plume::SetDeko3DLogCallback([](const char *message) {
     REXLOG_INFO("[deko3d] {}", message);

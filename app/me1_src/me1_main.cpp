@@ -150,7 +150,11 @@ class Me1App : public rex::ReXApp {
            "renut_gpu_backend = \"vulkan\"\n"
 #endif
            "input_xbox_layout = true\nme1_shared_input = true\nlicense_mask = 0xFFFFFFFF\n"
-           "sa2_renut_msaa = 0\nswitch_profile_report = true\n"
+           "sa2_renut_msaa = 0\n"
+           // A release writes no logs and measures nothing. To look for a problem, me1.toml: log_to_file = true (the log),
+           // and as needed switch_profile_report (threads, every 10 s), me1_diag_spike_threads (what every thread did in a
+           // long frame), renut_gpu_profile = 10 with banjo_renut_diag_gpu_shaders (GPU time per pass and shader).
+           "log_to_file = false\nswitch_profile_report = false\n"
            // A and B as the Switch names them (the Switch's A confirms, as the 360's A); X and Y stay by position.
            "input_p1_a = \"A\"\ninput_p1_b = \"B\"\ninput_p2_a = \"A\"\ninput_p2_b = \"B\"\n"
            // The targets of DAO and DA2, whose options this port has too: the scene at 540p handheld (render-scale code
@@ -174,20 +178,16 @@ class Me1App : public rex::ReXApp {
            // before this one (sa2-nx: a fault seen in the Ryujinx emulator; Lazarus: one variant a shader, so that none
            // is compiled in play); SvR2007-NX has it on, and tools/mac/package_shaders.sh compiles these variants.
            "banjo_deko3d_alpha_spec = true\n"
-           // The stack sampler (switch_profile_stacks, off; me1.toml turns it on): Unreal's game thread, which begins at
-           // 82216EF0, and its rendering thread (8239D820) every 1 ms; only the stutters are written, into
-           // logs/rex/rex_hitches.log (tools/hitch_report.py). It makes stutters of its own: every 10 s, 80 ms (run 12).
+           // The stack sampler (switch_profile_stacks and switch_profile_report, both off; me1.toml turns them on): Unreal's
+           // game thread, which begins at 82216EF0, and its rendering thread (8239D820) every 1 ms; only the stutters are
+           // written, into logs/rex/rex_hitches.log (tools/hitch_report.py). It makes stutters of its own: every 10 s,
+           // 80 ms (run 12).
            "switch_profile_stacks_top = 1\n"
            "switch_profile_stacks_always = \"X82216EF0,X8239D820\"\nswitch_profile_hitches_only = true\n"
            // Unreal's game thread: the XEX's own main thread starts it (822171C0), names it "Main Thread" and then only
            // sleeps. It has core 0 alone, as Eclipse::Update in DAO and DA2 (switch_main_core_thread, the SDK's
            // xthread.cpp); the others, the rendering thread first, share the rest.
            "switch_main_core_thread = \"Main Thread\"\n"
-           // The GPU profile (one frame in 30 timed per pass and pixel shader, a table every 10 s in the log) is for test
-           // builds, as the motion blur's constants are (one line a second): text in the log only. To be taken out
-           // again for a release.
-           "renut_gpu_profile = 10\nbanjo_renut_diag_gpu_shaders = true\nme1_renut_diag_blur = true\n"
-           "me1_diag_spike_threads = true\naudio_diag_repeat = true\n"
            // The game's data is over FAT32's 4 GB file limit, so the console's single-file pack builder would always give
            // up, after listing the whole folder. A split pack built on the computer
            // (tools/build_asset_pack.py --split-mb) is still mounted when present: asset_pack stays on.
