@@ -57,11 +57,12 @@ REXCVAR_DEFINE_INT32(me1_exclusive_core, -1, "ME1",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 extern "C" void RexSwitchPerfExclusiveCore(int core);
 
-// Every game shader prepared before the game starts (loaded, and compiled with uam when the DKSH cache next to the NRO
-// lacks it), as DAO and DA2 do with their few hundred. Off (ME1-NX, 2026-12-30): Mass Effect has 30,135, which would take
-// minutes and some 400 MB at every start, and a level uses a few hundred of them. Their code is in the DKSH cache all the
-// same (tools/mac/package_shaders.sh), read when a shader is first needed.
-REXCVAR_DEFINE_BOOL(me1_startup_prewarm, false, "ME1 cache",
+// Every game shader prepared before the game starts, as DAO and DA2 do with their few hundred. Mass Effect has 30,135 in
+// 137,929 variants, all compiled on the computer (tools/mac/package_shaders.sh); what is left for the console is to have
+// them in memory, which it forgets when the game closes: the whole pack is read (90 MB, compressed; run 8 read them one
+// by one from the card, at every first shot, for want of this), and then every pipeline earlier sessions drew with is
+// built (pipeline_list.bin).
+REXCVAR_DEFINE_BOOL(me1_startup_prewarm, true, "ME1 cache",
                     "Show the shader preparation screen and prepare every game shader before the game starts")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(me1_startup_prewarm_background, false, "ME1 cache",
@@ -71,6 +72,7 @@ REXCVAR_DEFINE_BOOL(me1_startup_prewarm_background, false, "ME1 cache",
 namespace {
 struct ShaderPrewarmState {
   std::atomic<uint32_t> done{0}, total{0}, compiled{0}, failed{0};
+  std::atomic<uint32_t> pipelines_done{0}, pipelines{0};
   std::atomic<bool> finished{false};
 };
 ShaderPrewarmState g_shader_prewarm;
@@ -99,13 +101,22 @@ class Me1ShaderPrewarmDialog final : public rex::ui::ImGuiDialog {
     ImGui::TextUnformatted("PREPARING SHADERS");
     ImGui::Spacing();
     if (total) {
-      ImGui::Text("Shaders: %u / %u   (compiled now: %u)", done, total, compiled);
+      const uint32_t built = g_shader_prewarm.pipelines_done.load(), listed = g_shader_prewarm.pipelines.load();
+      if (compiled)
+        ImGui::Text("Shaders: %u / %u   (compiled now: %u)", done, total, compiled);
+      else
+        ImGui::Text("Shaders: %u / %u", done, total);
       ImGui::ProgressBar(float(done) / float(total), ImVec2(width, 22));
+      ImGui::Spacing();
+      if (listed) {
+        ImGui::Text("From earlier sessions: %u / %u", built, listed);
+        ImGui::ProgressBar(float(built) / float(listed), ImVec2(width, 22));
+      }
     } else {
       ImGui::TextUnformatted(finished ? "No shaders to prepare." : "Loading shader cache...");
     }
     ImGui::Spacing();
-    ImGui::TextUnformatted("The first launch takes longer: every shader is prepared before the game starts.");
+    ImGui::TextUnformatted("Every shader is loaded before the game starts, so that none is loaded while you play.");
     ImGui::Text("Elapsed: %.0f s", now - started_);
     if (finished)
       ImGui::TextUnformatted(failed ? "Some shaders could not be prepared. Starting game..." : "Ready. Starting game...");
@@ -175,6 +186,7 @@ class Me1App : public rex::ReXApp {
            // builds, as the motion blur's constants are (one line a second): text in the log only. To be taken out
            // again for a release.
            "renut_gpu_profile = 10\nbanjo_renut_diag_gpu_shaders = true\nme1_renut_diag_blur = true\n"
+           "me1_diag_spike_threads = true\naudio_diag_repeat = true\n"
            // The game's data is over FAT32's 4 GB file limit, so the console's single-file pack builder would always give
            // up, after listing the whole folder. A split pack built on the computer
            // (tools/build_asset_pack.py --split-mb) is still mounted when present: asset_pack stays on.
@@ -280,6 +292,11 @@ class Me1App : public rex::ReXApp {
         g_shader_prewarm.compiled.store(compiled);
         g_shader_prewarm.failed.store(failed);
         g_shader_prewarm.done.store(done);
+      });
+      renut::gpu::PreparePipelines([this](uint32_t done, uint32_t total) {
+        g_shader_prewarm.pipelines.store(total);
+        g_shader_prewarm.pipelines_done.store(done);
+        return !prewarm_stop_.load(std::memory_order_acquire);
       });
       g_shader_prewarm.finished.store(true);
       for (int i = 0; i < 10; ++i) {

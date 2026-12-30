@@ -41,6 +41,8 @@ void InstallShaderCache();
 // mgr-nx-deko (2026-10-22): the startup preparation. Every game shader of the GLSL package with its default variant
 // loaded on 'device' (a deko3d one), compiled first where the DKSH cache lacks it (and added to the cache), so no draw
 // compiles a shader later. 'progress' after each shader. false on another back end (nothing done).
+// ME1-NX (2026-12-30): with the shader pack (tools/deko3d_pack_cache.c) every compiled variant is read into memory
+// instead, still compressed: some seconds for all 137,929; a draw then unpacks its own in microseconds.
 struct PrewarmProgress {
   uint32_t done = 0, total = 0, compiled = 0, failed = 0;
 };
@@ -54,6 +56,12 @@ void SaveShaderCache();
 // depth writes on and off), read from the DKSH cache on a worker thread, so its first draw does not read the SD card.
 // What the cache lacks is left to the draw. The number of variants loaded; 0 on another back end.
 uint32_t PreloadGameShader(plume::RenderDevice *device, uint64_t hash);
+
+// ME1-NX (2026-12-30): since the start, for the [spike] lines: variants unpacked from the pack, and compiled by uam.
+struct ShaderReads {
+  uint64_t unpacked = 0, compiled = 0;
+};
+ShaderReads ShaderReadTotals();
 
 // One line for the renderer's report: compiles, cache hits, memory.
 std::string Report();

@@ -37,6 +37,14 @@ bool StartRenderer(rex::ui::WindowedAppContext &app_context,
 // lacks compiled first (banjo_renut_deko3d.h, PrewarmGameShaders); 'progress' (done, total, compiled, failed) after
 // each. false when the back end is not deko3d (nothing to do).
 bool PrewarmShaders(const std::function<void(uint32_t, uint32_t, uint32_t, uint32_t)> &progress);
+// ME1-NX (2026-12-30): after PrewarmShaders, before the game starts: every pipeline of the list built (render/pipeline.h,
+// PrepareListedPipelines).
+void PreparePipelines(const std::function<bool(uint32_t, uint32_t)> &progress);
+// ME1-NX, for the [spike] lines: since the start, the pipelines the render thread built itself and the time it took.
+struct RenderThreadBuilds {
+  uint64_t count = 0, ns = 0;
+};
+RenderThreadBuilds RenderThreadBuildTotals();
 // ME2 (2026-10-27): a running PrewarmShaders stops after its current shader (any thread).
 void CancelShaderPrewarm();
 

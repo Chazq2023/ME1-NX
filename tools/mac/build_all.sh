@@ -130,7 +130,7 @@ if [ -x out/deko3d_tools/uam-build/uam ] && [ -x out/deko3d_tools/xenos-build/Xe
   skip "shader tools"
 else run "building XenosRecomp, SPIRV-Cross and uam" bash tools/mac/build_deko_tools.sh; fi
 REL=app/out/renut_switch_release
-if [ -f "$REL/shader_cache_switch.cpp" ] && [ -f "$REL/sd/deko3d_shaders.bin.idx" ] && [ "$FRESH" = 0 ]; then
+if [ -f "$REL/shader_cache_switch.cpp" ] && [ -f "$REL/deko3d_shaders_all.bin" ] && [ "$FRESH" = 0 ]; then
   skip "converted shaders ($REL)"
 else run "converting and precompiling (log: out/shaders/build.log)" bash tools/mac/build_shaders.sh; fi
 
@@ -148,11 +148,11 @@ clone() {
   cp -cpR "$1" "$2" 2> /dev/null || cp -pR "$1" "$2"
 }
 if [ "$DRY" = 1 ]; then
-  echo "   would assemble $SD: me1.nro, deko3d_glsl.bin, deko3d_shaders.bin(.idx), game_root/, me1/ (DLC)"
+  echo "   would assemble $SD: me1.nro, deko3d_glsl.bin, deko3d_shaders.bin, game_root/, me1/ (DLC)"
 else
   rm -rf out/release_sd
   mkdir -p "$SD"
-  for f in me1.nro deko3d_glsl.bin deko3d_shaders.bin deko3d_shaders.bin.idx; do
+  for f in me1.nro deko3d_glsl.bin deko3d_shaders.bin; do
     [ -f "out/sd/switch/me1-nx/$f" ] || die "out/sd/switch/me1-nx/$f is missing"
     clone "out/sd/switch/me1-nx/$f" "$SD/$f"
   done

@@ -70,11 +70,13 @@ Direct3D calls, "AsyncIOSystem" reads the files.
 ## Shaders
 
 Unreal Engine 3 compiles a pixel shader for each material with each kind of light and vertex format, and every package
-carries the ones it needs. So nothing is prepared at the start (`me1_startup_prewarm` off: it would take minutes and some
-400 MB); the code of the usual variants of all of them is in the DKSH cache beside the NRO and is read when a shader is
-first needed. The variants: `every_shader_pipelines` in `tools/deko3d_variant_cache.py`. When the game makes a pixel shader (at
-a level's load), a worker reads its generic variants ahead (`me1_shader_preload`), so the first draw does not wait for the
-SD card.
+carries the ones it needs. All of them are compiled on the computer, 137,929 variants
+(394 MB), and go to the console as one compressed file of 90 MB (`deko3d_shaders.bin`, `tools/deko3d_pack_cache.c`), which
+is read into memory behind the preparation screen at every start (`me1_startup_prewarm`), as memory is lost when the game
+closes; then the pipelines earlier sessions drew with are built (`pipeline_list.bin`). Before that (runs 1-8) each variant
+was read from the SD card when first needed: 3 ms, up to 47 ms, 30 s of the card's time for one level.
+The variants: `every_shader_pipelines` in `tools/deko3d_variant_cache.py`. When the game makes a pixel shader (at
+a level's load), a worker unpacks its generic variants ahead (`me1_shader_preload`).
 
 The engine works around Direct3D in two places, both hooked (`d3d/hooks/shader.cpp`): it makes the D3D object of a
 package's pixel shader itself (`sub_826EAD80`), and for each bound shader state it copies the vertex shader, binds the copy

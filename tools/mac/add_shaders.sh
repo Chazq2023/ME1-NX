@@ -21,7 +21,7 @@ REL=app/out/renut_switch_release
 A=$W/add/$(date +%Y%m%d-%H%M%S)
 LOG=$W/add.log
 TOOLS=out/deko3d_tools
-[ -f "$REL/shader_cache_switch.cpp" ] && [ -f "$REL/sd/deko3d_shaders.bin.idx" ] && [ -d "$W/deko/glsl_opt" ] ||
+[ -f "$REL/shader_cache_switch.cpp" ] && [ -f "$REL/deko3d_shaders_all.bin" ] && [ -d "$W/deko/glsl_opt" ] ||
   { echo "first: bash tools/mac/build_shaders.sh"; exit 1; }
 : > "$LOG"
 say() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
@@ -64,8 +64,8 @@ say "3 of 3: the variants that are missing"
 lists=()
 for l in "$W"/pipeline_lists/*.bin; do [ -f "$l" ] && lists+=(--list "$l"); done
 python3 tools/deko3d_variant_cache.py ${lists[@]+"${lists[@]}"} --every-shader --no-ab --glsl "$W/deko/glsl_opt" \
-  --out "$REL/sd/deko3d_shaders.bin" --merge "$REL/sd/deko3d_shaders.bin" --jobs "$JOBS" > "$A/variants.log" 2>&1 ||
+  --out "$REL/deko3d_shaders_all.bin" --merge "$REL/deko3d_shaders_all.bin" --jobs "$JOBS" > "$A/variants.log" 2>&1 ||
   { tail -20 "$A/variants.log"; exit 1; }
 grep -v '^ *[0-9]*/[0-9]*$' "$A/variants.log" | tee -a "$LOG"
-python3 tools/deko3d_cache_index.py "$REL/sd/deko3d_shaders.bin" | tee -a "$LOG"
+bash tools/mac/pack_shaders.sh | tee -a "$LOG"
 say "done: bash tools/mac/build_switch.sh build"

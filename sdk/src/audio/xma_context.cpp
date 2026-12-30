@@ -82,6 +82,9 @@ REXCVAR_DEFINE_BOOL(audio_xma_flush_reset, true, "Audio",
 REXCVAR_DEFINE_BOOL(audio_xma_flush_diff, false, "Audio",
                     "Diagnostic: after the first flushes (audio_xma_flush_reset) compare the decoder's private data "
                     "with a freshly opened one and log the differing byte ranges");
+REXCVAR_DEFINE_BOOL(audio_diag_repeat, false, "Audio",
+                    "Diagnostic (ME1-NX): a voice that plays one tiny piece over and over is named in the log with its "
+                    "XMA context's state (text only, at most 60 lines)");
 
 namespace rex::audio {
 // Opt-in, per-caller aggregation in xma_decoder.cpp; no packet-level logging.
@@ -555,6 +558,105 @@ int XmaContext::Setup(uint32_t id, memory::Memory* memory, uint32_t guest_ptr) {
  * without subframes, 2 no input, 3 no progress, 4 error). Contexts that never sound again (end of a
  * sound) write nothing. It does not change anything that is decoded. At most 200 lines per run.
  */
+// ME1-NX (2026-12-30): Mass Effect has a constant tone under its sound: a piece of about 128 samples repeated for as
+// long as no other sound starts. Three things here could do that, and each says so in the log with the context's whole
+// state (audio_diag_repeat; at most 60 lines a session):
+// - "the same PCM": the decoder writes the same blocks again and again;
+// - "loops": it jumps from a loop's end to its start more than ten times a second;
+// - "the ring grew": the game sees more PCM in the ring than was left there, so it plays old samples again.
+// None of them while the tone sounds: it is not an XMA voice.
+void XmaContext::LogRepeat(const char* what, uint32_t count, const XMA_CONTEXT_DATA& data) {
+  static std::atomic<uint32_t> lines{0};
+  const auto now = std::chrono::steady_clock::now();
+  if (now - repeat_logged_ < std::chrono::seconds(10) || lines.fetch_add(1, std::memory_order_relaxed) >= 60) {
+    return;
+  }
+  repeat_logged_ = now;
+  uint32_t head[4] = {};
+  const uint32_t input = data.current_buffer ? data.input_buffer_1_ptr : data.input_buffer_0_ptr;
+  if (input) {
+    std::memcpy(head, memory()->TranslatePhysical(input), sizeof(head));
+    for (uint32_t& w : head) w = rex::byte_swap(w);
+  }
+  REXAPU_INFO("[xma] repeat: context {}: {} ({} times): {} Hz, {}; inputs {}{} of {} and {} packets, current {}, read "
+              "offset {}, loop count {} from {} (skip {}) to {} (last subframe {}); ring {} blocks, write {}, read {}, "
+              "valid {}, {} subframes at a time, padding {}, {} left over; error {}; input {:08X} starts {:08X} {:08X} "
+              "{:08X} {:08X}",
+              id_, what, count, GetSampleRate(data.sample_rate), data.is_stereo ? "stereo" : "mono",
+              uint32_t(data.input_buffer_0_valid), uint32_t(data.input_buffer_1_valid),
+              uint32_t(data.input_buffer_0_packet_count), uint32_t(data.input_buffer_1_packet_count),
+              uint32_t(data.current_buffer), uint32_t(data.input_buffer_read_offset), uint32_t(data.loop_count),
+              uint32_t(data.loop_start), uint32_t(data.loop_subframe_skip), uint32_t(data.loop_end),
+              uint32_t(data.loop_subframe_end), uint32_t(data.output_buffer_block_count),
+              uint32_t(data.output_buffer_write_offset), uint32_t(data.output_buffer_read_offset),
+              uint32_t(data.output_buffer_valid), uint32_t(data.subframe_decode_count),
+              uint32_t(data.output_buffer_padding), uint32_t(current_frame_remaining_subframes_),
+              uint32_t(data.error_status), input, head[0], head[1], head[2], head[3]);
+}
+
+void XmaContext::NoteWritten(const uint8_t* pcm, uint32_t bytes, const XMA_CONTEXT_DATA& data) {
+  uint64_t hash = 0xcbf29ce484222325ull, any = 0;
+  for (uint32_t i = 0; i + 8 <= bytes; i += 8) {
+    uint64_t word;
+    std::memcpy(&word, pcm + i, sizeof(word));
+    any |= word;
+    hash = (hash ^ word) * 0x100000001b3ull;
+  }
+  if (!any) {  // silence repeats itself
+    written_repeats_ = 0;
+    return;
+  }
+  const bool again = std::find(written_hashes_.begin(), written_hashes_.end(), hash) != written_hashes_.end();
+  written_hashes_[written_at_++ % written_hashes_.size()] = hash;
+  written_repeats_ = again ? written_repeats_ + 1 : 0;
+  if (written_repeats_ >= 100 && written_repeats_ % 100 == 0) {
+    LogRepeat("the same PCM", written_repeats_, data);
+  }
+}
+
+void XmaContext::NoteLoopJump(const XMA_CONTEXT_DATA& data) {
+  const auto now = std::chrono::steady_clock::now();
+  if (now - loop_from_ > std::chrono::seconds(2)) {
+    if (loop_jumps_ >= 20) {
+      LogRepeat("loops in some two seconds", loop_jumps_, data);
+    }
+    loop_from_ = now;
+    loop_jumps_ = 0;
+  }
+  ++loop_jumps_;
+}
+
+void XmaContext::NoteRingOnEntry(const XMA_CONTEXT_DATA& data) {
+  const uint32_t blocks = data.output_buffer_block_count;
+  if (!blocks || ring_ptr_ != data.output_buffer_ptr) {
+    return;
+  }
+  const uint32_t used =
+      (data.output_buffer_write_offset + blocks - data.output_buffer_read_offset) % blocks;
+  const uint32_t before = ring_used_;
+  ring_used_ = used;  // what the game has read since, or the growth counted once
+  if (used <= before) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (now - ring_from_ > std::chrono::seconds(2)) {
+    ring_from_ = now;
+    ring_grew_ = 0;
+  }
+  if (++ring_grew_ >= 4) {
+    LogRepeat("the ring grew without new PCM", ring_grew_, data);
+  }
+}
+
+void XmaContext::NoteRingOnExit(const XMA_CONTEXT_DATA& data) {
+  const uint32_t blocks = data.output_buffer_block_count;
+  ring_ptr_ = data.output_buffer_ptr;
+  ring_used_ = !blocks ? 0
+               : data.output_buffer_valid
+                   ? (data.output_buffer_write_offset + blocks - data.output_buffer_read_offset) % blocks
+                   : blocks;
+}
+
 void XmaContext::NoteProduction(bool produced, uint8_t reason, const XMA_CONTEXT_DATA& data) {
   static std::atomic<uint32_t> lines{0};
   const auto now = std::chrono::steady_clock::now();
@@ -620,6 +722,9 @@ bool XmaContext::Work() {
     StoreContextMerged(data, initial_data, context_ptr);
     return true;
   }
+
+  static const bool diag_repeat = REXCVAR_GET(audio_diag_repeat);
+  if (diag_repeat) NoteRingOnEntry(data);
 
   memory::RingBuffer output_rb = PrepareOutputRingBuffer(&data);
   uint32_t output_bytes_written = 0;
@@ -981,6 +1086,8 @@ void XmaContext::UpdateLoopStatus(XMA_CONTEXT_DATA* data) {
     return;
   }
 
+  static const bool diag_repeat = REXCVAR_GET(audio_diag_repeat);
+  if (diag_repeat) NoteLoopJump(*data);
   data->input_buffer_read_offset = loop_start;
   loop_start_skip_pending_ = true;
 
@@ -1196,6 +1303,8 @@ void XmaContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
   fresh.output_buffer_read_offset = data.output_buffer_read_offset;
 
   fresh.Store(context_ptr);
+  static const bool diag_repeat = REXCVAR_GET(audio_diag_repeat);
+  if (diag_repeat) NoteRingOnExit(fresh);
 }
 
 uint32_t XmaContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data) {
@@ -1246,6 +1355,8 @@ uint32_t XmaContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DA
   // Diagnostic (audio_dump_xma_s): the blocks as they reach the game's buffer.
   DumpXma(id(), 1, GetSampleRate(data->sample_rate), data->is_stereo ? 2 : 1,
             raw_frame_.data() + (kOutputBytesPerBlock * raw_frame_read_offset), written);
+  static const bool diag_repeat = REXCVAR_GET(audio_diag_repeat);
+  if (diag_repeat) NoteWritten(raw_frame_.data() + (kOutputBytesPerBlock * raw_frame_read_offset), written, *data);
 
   const int8_t headroom = (current_frame_remaining_subframes_ - subframes_to_write == 0)
                               ? data->output_buffer_padding

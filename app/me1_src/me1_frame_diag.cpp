@@ -25,12 +25,17 @@
 #include <rex/platform.h>
 
 #include "me1_frame_diag.h"
+#include "renut_engine/gpu/banjo_renut_deko3d.h"
+#include "renut_engine/gpu/banjo_renut_tuning.h"
+#include "renut_engine/gpu/overlay/app_integration.h"
 #include "renut_engine/gpu/sa2_renut_pacing.h"
 
 #if REX_PLATFORM_SWITCH
 #include <switch.h>
 // sdk/src/ui/switch_perf.cpp: a long frame's interval (armGetSystemTick ticks).
 extern "C" void RexSwitchPerfHitch(uint64_t start, uint64_t end);
+// The same file: the busiest threads since the previous call.
+extern "C" void RexSwitchPerfThreadsSince(char *out, size_t size, double min_ms);
 #endif
 
 // sdk/src/kernel/xboxkrnl/xboxkrnl_io.cpp: the game's file IO totals since the start.
@@ -41,6 +46,11 @@ REXCVAR_DEFINE_INT32(me1_diag_spike_ms, 45, "ME1/Diagnostics",
                      "A frame at least this long (Swap to Swap) gets a [spike] line and, on the Switch, goes to the "
                      "stack sampler's \"during the hitches\" section; 0 = off (the [frames] line stays)")
     .range(0, 100000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+REXCVAR_DEFINE_BOOL(me1_diag_spike_threads, false, "ME1/Diagnostics",
+                    "A [spike] line also says which threads were busy in that frame (Switch; one kernel call a thread "
+                    "and frame)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace {
@@ -60,6 +70,8 @@ struct State {
   bool init = false;
   Clock::time_point window_start{};
   Io io{}, w_io{};
+  banjo::renut_gpu::deko3d::ShaderReads shaders{};
+  renut::gpu::RenderThreadBuilds builds{};
   double recent[6] = {};
   uint32_t frames = 0, over34 = 0, over50 = 0, over67 = 0, over100 = 0, over250 = 0, spikes = 0, spikes_dropped = 0;
   double worst = 0.0, work_sum = 0.0;
@@ -102,6 +114,15 @@ void OnFrame(double work_ms, double sleep_ms) {
   const auto now = Clock::now();
   CountFrame(now, work_ms + sleep_ms);  // the whole frame, the pacing's sleep included
   const Io io = ReadIo();
+  // ME1-NX (2026-12-30): the renderer's work since the previous Swap, and the threads that were busy.
+  const auto shaders = banjo::renut_gpu::deko3d::ShaderReadTotals();
+  const auto builds = renut::gpu::RenderThreadBuildTotals();
+  char threads[320] = "";
+#if REX_PLATFORM_SWITCH
+  static const bool spike_threads = REXCVAR_GET(me1_diag_spike_threads);
+  if (spike_threads)
+    RexSwitchPerfThreadsSince(spike_ms > 0 && work_ms >= double(spike_ms) ? threads : nullptr, sizeof(threads), 2.0);
+#endif
   if (!s.init) {
     s.init = true;
     s.window_start = now;
@@ -130,11 +151,15 @@ void OnFrame(double work_ms, double sleep_ms) {
           if (r > 0.0)
             before += fmt::format(" {:.0f}", r);
         REXLOG_INFO("[spike] frame {}: {:.1f} ms Swap to Swap (paced {:.1f}; frames before:{}); since the previous "
-                    "Swap: file reads {} ({:.1f} KB, {:.1f} ms inside the SD calls, all threads), opens {} ({:.1f} ms)",
+                    "Swap: file reads {} ({:.1f} KB, {:.1f} ms inside the SD calls, all threads), opens {} ({:.1f} ms); "
+                    "shaders unpacked {}, compiled {}; pipelines built by the render thread {} ({:.1f} ms); GPU {:.1f} "
+                    "ms; busy threads (ms):{}",
                     g_sa2_game_frames.load(std::memory_order_relaxed), work_ms, sleep_ms, before,
                     io.reads - s.io.reads, double(io.bytes - s.io.bytes) / 1024.0,
                     double(io.us_reads - s.io.us_reads) / 1000.0, io.opens - s.io.opens,
-                    double(io.us_opens - s.io.us_opens) / 1000.0);
+                    double(io.us_opens - s.io.us_opens) / 1000.0, shaders.unpacked - s.shaders.unpacked,
+                    shaders.compiled - s.shaders.compiled, builds.count - s.builds.count,
+                    double(builds.ns - s.builds.ns) / 1e6, banjo::renut_gpu::QuickGpuFrameMs(), threads);
       } else {
         ++s.spikes_dropped;
       }
@@ -145,6 +170,8 @@ void OnFrame(double work_ms, double sleep_ms) {
     s.recent[i] = s.recent[i - 1];
   s.recent[0] = work_ms;
   s.io = io;
+  s.shaders = shaders;
+  s.builds = builds;
 
   if (now - s.window_start < std::chrono::seconds(10))
     return;

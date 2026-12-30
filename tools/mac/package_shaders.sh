@@ -17,8 +17,9 @@
 #   4. deko3d_shaders.bin: the default variants, and the variants of every pipeline the game drew with in the pipeline
 #      lists under out/shaders/pipeline_lists/ (the console's /switch/me1-nx/pipeline_list.bin, copied with the user's
 #      OK), compiled by tools/deko3d_variant_cache.py as the renderer specialises them, so none is compiled during play
-#   5. its index
-# Output in app/out/renut_switch_release/sd/: deko3d_glsl.bin, deko3d_shaders.bin, deko3d_shaders.bin.idx (game data).
+#   5. all of them in one compressed file (tools/deko3d_pack_cache.c), which the console reads into memory at the start
+# Output (game data): app/out/renut_switch_release/deko3d_shaders_all.bin, what later builds add to, and in its sd/
+# deko3d_glsl.bin and the compressed deko3d_shaders.bin.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tools/mac/env.sh"
@@ -26,6 +27,7 @@ cd "$ROOT"
 JOBS=${JOBS:-10}
 W=out/shaders
 REL=app/out/renut_switch_release
+ALL=$REL/deko3d_shaders_all.bin
 LOG=$W/package.log
 LISTS=$W/pipeline_lists
 [ -d "$W/deko/glsl" ] || { echo "no $W/deko/glsl: bash tools/mac/build_shaders.sh"; exit 1; }
@@ -69,7 +71,7 @@ python3 tools/renut_release_shaders.py --glsl "$W/deko/glsl_opt" --cache app/out
   --out "$REL" 2>&1 | sed -u 's/^/  /' | tee -a "$LOG"
 
 step 4 "the DKSH cache: default variants and the pipeline lists' variants"
-python3 - "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh" "$REL/sd/deko3d_shaders.bin" <<'EOF' | sed -u 's/^/  /' | tee -a "$LOG"
+python3 - "$W/deko/glsl_opt" "$W/deko/glsl_opt_dksh" "$ALL" <<'EOF' | sed -u 's/^/  /' | tee -a "$LOG"
 import struct, sys
 from pathlib import Path
 sys.path.insert(0, 'tools')
@@ -86,7 +88,7 @@ for key, d in sorted(warm.items()):
     out += struct.pack('<QI', key, len(d)) + d
 target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes(out)
-print(f'deko3d_shaders.bin: {len(warm)} default variants, {len(out) / 1048576:.1f} MB')
+print(f'{target.name}: {len(warm)} default variants, {len(out) / 1048576:.1f} MB')
 EOF
 list_args=()
 for l in "$LISTS"/*.bin; do [ -f "$l" ] && list_args+=(--list "$l"); done
@@ -97,11 +99,11 @@ for l in "$LISTS"/*.bin; do [ -f "$l" ] && list_args+=(--list "$l"); done
 # (every_shader_pipelines in deko3d_variant_cache.py). --no-ab: without the variants of the settings that are only
 # compared, each of which would double the file.
 python3 tools/deko3d_variant_cache.py ${list_args[@]+"${list_args[@]}"} --every-shader --no-ab --glsl "$W/deko/glsl_opt" \
-  --out "$REL/sd/deko3d_shaders.bin" --merge "$REL/sd/deko3d_shaders.bin" --jobs "$JOBS" > "$W/variants.log" 2>&1 ||
+  --out "$ALL" --merge "$ALL" --jobs "$JOBS" > "$W/variants.log" 2>&1 ||
   { tail -20 "$W/variants.log"; exit 1; }
 grep -v '^ *[0-9]*/[0-9]*$' "$W/variants.log" | sed -u 's/^/  /' | tee -a "$LOG"
 
-step 5 "the cache's index"
-python3 tools/deko3d_cache_index.py "$REL/sd/deko3d_shaders.bin" | sed -u 's/^/  /' | tee -a "$LOG"
+step 5 "one compressed file"
+bash tools/mac/pack_shaders.sh | sed -u 's/^/  /' | tee -a "$LOG"
 ls -la "$REL"/sd/ | sed -u 's/^/  /' | tee -a "$LOG"
 echo "[$(date +%H:%M:%S)] done: bash tools/mac/build_switch.sh build puts these beside the NRO" | tee -a "$LOG"

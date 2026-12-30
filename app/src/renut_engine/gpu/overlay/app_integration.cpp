@@ -2,6 +2,7 @@
  * @file    gpu/overlay/app_integration.cpp
  */
 #include "renut_engine/gpu/overlay/app_integration.h"
+#include "renut_engine/gpu/render/pipeline.h"  // ME1-NX: PrepareListedPipelines
 
 #include <atomic>
 #include <chrono>
@@ -130,6 +131,16 @@ bool PrewarmShaders(const std::function<void(uint32_t, uint32_t, uint32_t, uint3
   (void)progress;
   return false;
 #endif
+}
+
+void PreparePipelines(const std::function<bool(uint32_t, uint32_t)> &progress) {
+  PrepareListedPipelines(progress);
+}
+
+RenderThreadBuilds RenderThreadBuildTotals() {
+  RenderThreadBuilds t;
+  RenderThreadBuildCounts(t.count, t.ns);
+  return t;
 }
 
 void CancelShaderPrewarm() {

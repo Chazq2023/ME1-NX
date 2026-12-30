@@ -290,6 +290,16 @@ class XmaContext {
   // Fork addition: silence watchdog, measurement only (see NoteProduction in xma_context.cpp).
   void NoteProduction(bool produced, uint8_t reason, const XMA_CONTEXT_DATA& data);
   std::chrono::steady_clock::time_point silence_from_{};
+  // ME1-NX (2026-12-30, audio_diag_repeat): a voice that plays one tiny piece over and over (xma_context.cpp).
+  void NoteWritten(const uint8_t* pcm, uint32_t bytes, const XMA_CONTEXT_DATA& data);
+  void NoteRingOnEntry(const XMA_CONTEXT_DATA& data);
+  void NoteRingOnExit(const XMA_CONTEXT_DATA& data);
+  void NoteLoopJump(const XMA_CONTEXT_DATA& data);
+  void LogRepeat(const char* what, uint32_t count, const XMA_CONTEXT_DATA& data);
+  std::array<uint64_t, 8> written_hashes_{};
+  uint32_t written_at_ = 0, written_repeats_ = 0;
+  uint32_t ring_ptr_ = 0, ring_used_ = 0, ring_grew_ = 0, loop_jumps_ = 0;
+  std::chrono::steady_clock::time_point ring_from_{}, loop_from_{}, repeat_logged_{};
   bool in_silence_ = false;
   uint32_t passed_silence_ = 0;
   uint8_t silence_reason_ = 0;

@@ -25,7 +25,7 @@
 # out/deployments/<sha256 of the NRO>/me1.elf for reading crash stacks. Build log: <build dir>-build.log.
 #
 # The game's shaders: bash tools/mac/build_shaders.sh first (phase 6). It writes the shader table compiled into the NRO
-# and the files that go beside it (deko3d_glsl.bin, deko3d_shaders.bin and its .idx), which step build copies into
+# and the files that go beside it (deko3d_glsl.bin, deko3d_shaders.bin), which step build copies into
 # out/sd/switch/me1-nx/. Without it the build still works, with an empty table: the renderer draws nothing.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -150,7 +150,7 @@ step_build() {
   if head -1 "$cache" | grep -qF "an EMPTY shader table"; then
     echo "no game shaders (bash tools/mac/build_shaders.sh): the renderer draws nothing"
   else
-    for f in deko3d_glsl.bin deko3d_shaders.bin deko3d_shaders.bin.idx; do
+    for f in deko3d_glsl.bin deko3d_shaders.bin; do
       cp -p "$ROOT/app/out/renut_switch_release/sd/$f" "$OUT_SD/$f"
       echo "beside the NRO: $f ($(du -h "$OUT_SD/$f" | cut -f1))"
     done

@@ -184,6 +184,7 @@ struct DkshCache {
   std::unordered_map<uint64_t, std::pair<long, uint32_t>> index;  // key -> offset of the DKSH, size
   long end = 0;  // the end of the last whole record: where the next one is written
   bool read_only = false;  // a write failed: no more records
+  bool lazy = false;       // ME1-NX: beside a shader pack: the file is made with its first record
   uint64_t added = 0, hits = 0, misses = 0;
   std::string path;
 };
@@ -193,6 +194,7 @@ std::atomic<uint64_t> g_dksh_reads{0}, g_dksh_read_ns{0}, g_dksh_lock_ns{0}, g_d
 // me2-nx-deko (2026-11-12): a second handle of the cache file could not be opened (the console's file system, the file
 // open for writing): reads go through DkshCache::file under its mutex.
 std::atomic<bool> g_dksh_shared_handle{false};
+std::atomic<uint64_t> g_pack_hits{0};  // ME1-NX: lookups the shader pack answered
 
 // Dunwall (2026-11-12): the startup preparation (PrewarmGameShaders) loaded the default variant of all ~45,000 game
 // shaders in hash order, each with its own fseek + fread of the cache under the cache's lock: 234 s of random SD reads
@@ -206,6 +208,142 @@ struct PrefetchBlock {
   std::vector<uint8_t> data;
 };
 thread_local PrefetchBlock t_prefetch;
+
+// ---- ME1-NX (2026-12-30): every variant in one compressed file, kept in memory
+//
+// Mass Effect has 137,929 compiled variants (394 MB). From the DKSH cache each was read from the SD card when it was
+// first needed: 3 ms, up to 47 ms, thousands of them while a level loaded and played (30 s of the card's time in run 8,
+// 33 in ten seconds of the first fight). tools/deko3d_pack_cache.c compresses each by itself with one dictionary
+// (90 MB, under the same name deko3d_shaders.bin, "BDKZ" instead of "BDKC"); PrewarmGameShaders reads the whole file
+// into memory behind the preparation screen, and a lookup unpacks its variant from there. Until then (the renderer's
+// first pipelines), or without the memory, a lookup reads its one compressed record from the file. What the pack lacks
+// is compiled here and kept in deko3d_shaders_new.bin, a DKSH cache as before.
+struct PackHeader {
+  char magic[4];  // "BDKZ"
+  uint32_t version;
+  char tag[16];
+  uint32_t count, dictSize;
+  uint64_t dataSize;
+  uint32_t dataOffset, largest;
+};
+struct PackVariant {
+  uint64_t key;
+  uint32_t offset;
+  uint16_t packed, size;
+};
+static_assert(sizeof(PackHeader) == 48 && sizeof(PackVariant) == 16);
+
+struct ShaderPack {
+  std::mutex mutex;  // the file, until the data is in memory
+  FILE *file = nullptr;
+  PackHeader header{};
+  std::vector<PackVariant> variants;  // ascending keys; not changed after OpenShaderPack
+  ZSTD_DDict *dict = nullptr;
+  std::unique_ptr<uint8_t[]> data;
+  std::atomic<const uint8_t *> ready{nullptr};  // 'data' once it is whole
+  bool ok = false;
+  std::atomic<uint64_t> unpacked{0}, unpack_ns{0}, unpack_max_ns{0}, from_file{0}, failed{0};
+};
+ShaderPack g_pack;
+
+void AtomicMax(std::atomic<uint64_t> &a, uint64_t v) {
+  uint64_t old = a.load(std::memory_order_relaxed);
+  while (v > old && !a.compare_exchange_weak(old, v, std::memory_order_relaxed)) {
+  }
+}
+
+// The start: the header, the dictionary and the table (2.5 MB). False: the file is not a pack.
+bool OpenShaderPack(const std::string &path) {
+  ShaderPack &p = g_pack;
+  FILE *f = std::fopen(path.c_str(), "rb");
+  if (!f)
+    return false;
+  PackHeader h{};
+  if (std::fread(&h, sizeof(h), 1, f) != 1 || std::memcmp(h.magic, "BDKZ", 4) != 0) {
+    std::fclose(f);
+    return false;
+  }
+  std::fseek(f, 0, SEEK_END);
+  const uint64_t length = uint64_t(std::ftell(f));
+  const uint64_t table_at = (sizeof(h) + uint64_t(h.dictSize) + 15) & ~uint64_t(15);
+  bool ok = h.version == 1 && std::memcmp(h.tag, kCacheTag, sizeof(kCacheTag)) == 0 && h.dictSize && h.count &&
+            h.count < (1u << 24) && h.largest <= 0xFFFF && length == h.dataOffset + h.dataSize &&
+            table_at + uint64_t(h.count) * sizeof(PackVariant) <= h.dataOffset;
+  std::vector<uint8_t> dict;
+  if (ok) {
+    dict.resize(h.dictSize);
+    p.variants.resize(h.count);
+    ok = std::fseek(f, long(sizeof(h)), SEEK_SET) == 0 && std::fread(dict.data(), 1, dict.size(), f) == dict.size() &&
+         std::fseek(f, long(table_at), SEEK_SET) == 0 &&
+         std::fread(p.variants.data(), sizeof(PackVariant), h.count, f) == h.count;
+  }
+  for (uint32_t i = 0; ok && i < h.count; ++i) {
+    const PackVariant &v = p.variants[i];
+    ok = uint64_t(v.offset) + v.packed <= h.dataSize && v.size >= 64 && v.size <= h.largest &&
+         (!i || p.variants[i - 1].key < v.key);
+  }
+  if (ok)
+    ok = (p.dict = ZSTD_createDDict(dict.data(), dict.size())) != nullptr;
+  if (!ok) {
+    REXLOG_ERROR("[deko3d] shader pack {}: cut short or another build's; shaders are compiled again on the console "
+                 "(copy deko3d_shaders.bin again)", path);
+    p.variants = {};
+    std::fclose(f);
+    return true;  // a pack all the same: not to be started over as a DKSH cache
+  }
+  p.header = h;
+  p.file = f;
+  p.ok = true;
+  REXLOG_INFO("[deko3d] shader pack {}: {} variants in {:.1f} MB", path, h.count, double(length) / 1e6);
+  return true;
+}
+
+// Any thread. False: not in the pack.
+bool UnpackVariant(uint64_t key, std::vector<uint8_t> &dksh) {
+  ShaderPack &p = g_pack;
+  if (!p.ok)
+    return false;
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto it = std::lower_bound(p.variants.begin(), p.variants.end(), key,
+                                   [](const PackVariant &v, uint64_t k) { return v.key < k; });
+  if (it == p.variants.end() || it->key != key)
+    return false;
+  const uint8_t *base = p.ready.load(std::memory_order_acquire);
+  const uint8_t *from = base ? base + it->offset : nullptr;
+  std::vector<uint8_t> record;
+  if (!from) {
+    record.resize(it->packed);
+    std::lock_guard<std::mutex> lock(p.mutex);
+    // The read of the whole file may have ended while this waited for the lock (it closes the file).
+    if (const uint8_t *now = p.ready.load(std::memory_order_acquire)) {
+      from = now + it->offset;
+    } else if (p.file && std::fseek(p.file, long(p.header.dataOffset + it->offset), SEEK_SET) == 0 &&
+               std::fread(record.data(), 1, record.size(), p.file) == record.size()) {
+      from = record.data();
+      p.from_file.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  struct Context {
+    ZSTD_DCtx *dctx = ZSTD_createDCtx();
+    ~Context() { ZSTD_freeDCtx(dctx); }
+  };
+  thread_local Context context;
+  uint32_t magic = 0;
+  dksh.resize(it->size);
+  if (!from || !context.dctx ||
+      ZSTD_decompress_usingDDict(context.dctx, dksh.data(), dksh.size(), from, it->packed, p.dict) != it->size ||
+      (std::memcpy(&magic, dksh.data(), sizeof(magic)), magic != kDkshMagic)) {
+    if (p.failed.fetch_add(1, std::memory_order_relaxed) < 8)
+      REXLOG_WARN("[deko3d] shader pack: variant {:016X} could not be unpacked; compiled again", key);
+    return false;
+  }
+  const uint64_t ns = uint64_t(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+  p.unpacked.fetch_add(1, std::memory_order_relaxed);
+  p.unpack_ns.fetch_add(ns, std::memory_order_relaxed);
+  AtomicMax(p.unpack_max_ns, ns);
+  return true;
+}
 
 uint64_t Fnv1a64(const void *data, size_t size) {  // plume_deko3d.cpp's fnv1a64: a variant's key
   const uint8_t *p = static_cast<const uint8_t *>(data);
@@ -288,6 +426,17 @@ void SaveCacheIndex(const DkshCache &c, long length) {
     REXLOG_INFO("[deko3d] DKSH cache index {} written: {} records", path, entries.size());
 }
 
+void StartCache(DkshCache &c) {
+  c.file = std::fopen(c.path.c_str(), "w+b");
+  if (c.file) {
+    char head[24] = {'B', 'D', 'K', 'C', 1, 0, 0, 0};
+    std::memcpy(head + 8, kCacheTag, sizeof(kCacheTag));
+    std::fwrite(head, 1, sizeof(head), c.file);
+    std::fflush(c.file);
+    c.end = sizeof(head);
+  }
+}
+
 void LoadCache() {
   DkshCache &c = g_cache;
   // banjo-nx (2026-10-18): the code uam makes with other flags (banjo_deko3d_uam_prmt, banjo_deko3d_uam_gvn off) has a
@@ -295,8 +444,14 @@ void LoadCache() {
   const unsigned flags = Deko3DUamFlags();
   c.path = NextToExecutable(flags == 1471u ? std::string("deko3d_shaders.bin")
                                           : "deko3d_shaders_f" + std::to_string(flags) + ".bin").string();
+  // ME1-NX (2026-12-30): the shader pack under that name: new variants go into a DKSH cache of their own, made with the
+  // first of them.
+  if (OpenShaderPack(c.path)) {
+    c.path = NextToExecutable("deko3d_shaders_new.bin").string();
+    c.lazy = true;
+  }
   c.file = std::fopen(c.path.c_str(), "r+b");
-  bool fresh = c.file == nullptr;
+  bool fresh = c.file == nullptr && !c.lazy;
   if (c.file) {
     char head[24] = {};
     if (std::fread(head, 1, sizeof(head), c.file) != sizeof(head) || std::memcmp(head, "BDKC", 4) != 0 ||
@@ -359,17 +514,10 @@ void LoadCache() {
       }
     }
   }
-  if (fresh) {
-    c.file = std::fopen(c.path.c_str(), "w+b");
-    if (c.file) {
-      char head[24] = {'B', 'D', 'K', 'C', 1, 0, 0, 0};
-      std::memcpy(head + 8, kCacheTag, sizeof(kCacheTag));
-      std::fwrite(head, 1, sizeof(head), c.file);
-      std::fflush(c.file);
-      c.end = sizeof(head);
-    }
-  }
-  REXLOG_INFO("[deko3d] DKSH cache {}: {} variants{}", c.path, c.index.size(), c.file ? "" : " (cannot write it)");
+  if (fresh)
+    StartCache(c);
+  if (c.file || !c.lazy)
+    REXLOG_INFO("[deko3d] DKSH cache {}: {} variants{}", c.path, c.index.size(), c.file ? "" : " (cannot write it)");
 }
 
 }  // namespace
@@ -493,6 +641,10 @@ void InstallShaderCache() {
   plume::SetDeko3DShaderCache(
       [](uint64_t key, std::vector<uint8_t> &dksh) {
         DkshCache &c = g_cache;
+        if (UnpackVariant(key, dksh)) {
+          g_pack_hits.fetch_add(1, std::memory_order_relaxed);
+          return true;
+        }
         const auto t_lock = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> lock(c.mutex);
         const auto t_read = std::chrono::steady_clock::now();
@@ -575,6 +727,8 @@ void InstallShaderCache() {
       [](uint64_t key, const std::vector<uint8_t> &dksh) {
         DkshCache &c = g_cache;
         std::lock_guard<std::mutex> lock(c.mutex);
+        if (!c.file && c.lazy && !c.read_only)
+          StartCache(c);
         if (!c.file || c.read_only || c.index.count(key) || dksh.size() < 64)
           return;
         // One write of the whole record at the end of the last whole one, then flushed: a record cut short (the game
@@ -630,14 +784,82 @@ std::string DkshReadReport() {
   const uint64_t reads = take(g_dksh_reads), read_ns = take(g_dksh_read_ns), lock_ns = take(g_dksh_lock_ns),
                  max_ns = take(g_dksh_max_ns);
   const uint64_t block_hits = take(g_dksh_block_hits);
+  if (g_pack.ok) {
+    const uint64_t n = take(g_pack.unpacked), ns = take(g_pack.unpack_ns), slowest = take(g_pack.unpack_max_ns);
+    return fmt::format("shader pack ({}): {} variants unpacked ({:.1f} ms on all threads, slowest {:.2f} ms), {} of them "
+                       "read from the card, {} failed; {} reads of deko3d_shaders_new.bin",
+                       g_pack.ready.load(std::memory_order_relaxed) ? "in memory" : "on the card", n, double(ns) / 1e6,
+                       double(slowest) / 1e6, take(g_pack.from_file), g_pack.failed.load(std::memory_order_relaxed), reads);
+  }
   return fmt::format("DKSH cache: {} reads from the card ({:.1f} ms, slowest {:.1f} ms), {:.1f} ms waiting for its "
                      "lock, {} from the startup preparation's read-ahead",
                      reads, double(read_ns) / 1e6, double(max_ns) / 1e6, double(lock_ns) / 1e6, block_hits);
 }
 
+ShaderReads ShaderReadTotals() {
+  ShaderReads r;
+  r.unpacked = g_pack_hits.load(std::memory_order_relaxed);
+  r.compiled = plume::GetDeko3DStats().shaderCompiles.load();
+  return r;
+}
+
+namespace {
+// ME1-NX: the whole pack into memory, front to back.
+bool ReadShaderPack(const std::function<void(const PrewarmProgress &)> &progress) {
+  ShaderPack &p = g_pack;
+  PrewarmProgress state;
+  state.total = p.header.count;
+  progress(state);
+  if (p.ready.load(std::memory_order_acquire))
+    return true;
+  const auto t0 = std::chrono::steady_clock::now();
+  const size_t size = size_t(p.header.dataSize);
+  p.data.reset(new (std::nothrow) uint8_t[size]);
+  if (!p.data) {
+    REXLOG_WARN("[deko3d] shader pack: no {:.1f} MB of memory free for it; its variants are read from the card as they "
+                "are needed", double(size) / 1e6);
+    return false;
+  }
+  std::vector<uint32_t> ends(p.variants.size());  // the progress in variants: how many end before the bytes read
+  for (size_t i = 0; i < ends.size(); ++i)
+    ends[i] = p.variants[i].offset + p.variants[i].packed;
+  std::sort(ends.begin(), ends.end());
+  for (size_t at = 0; at < size;) {
+    if (g_prewarm_cancel.load(std::memory_order_acquire))
+      return false;
+    const size_t piece = std::min<size_t>(size - at, 4u << 20);
+    {
+      std::lock_guard<std::mutex> lock(p.mutex);  // a lookup waits for one piece at most
+      if (std::fseek(p.file, long(p.header.dataOffset + at), SEEK_SET) != 0 ||
+          std::fread(p.data.get() + at, 1, piece, p.file) != piece) {
+        REXLOG_WARN("[deko3d] shader pack: could not be read (errno {}); its variants are read from the card as they are "
+                    "needed", errno);
+        p.data.reset();
+        return false;
+      }
+    }
+    at += piece;
+    state.done = uint32_t(std::upper_bound(ends.begin(), ends.end(), uint32_t(at)) - ends.begin());
+    progress(state);
+  }
+  {
+    std::lock_guard<std::mutex> lock(p.mutex);
+    p.ready.store(p.data.get(), std::memory_order_release);
+    std::fclose(p.file);
+    p.file = nullptr;
+  }
+  const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  REXLOG_INFO("[deko3d] shader pack: {} variants in memory, {:.1f} MB read in {:.2f} s ({:.0f} MB/s)", p.header.count,
+              double(size) / 1e6, s, double(size) / 1e6 / std::max(s, 1e-3));
+  return true;
+}
+}  // namespace
+
 bool PrewarmGameShaders(plume::RenderDevice *device, const std::function<void(const PrewarmProgress &)> &progress) {
   if (!device || !renut::gpu::IsDeko3D())
     return false;
+  if (g_pack.ok)
+    return ReadShaderPack(progress);
   auto *dev = static_cast<plume::Deko3DDevice *>(device);
   Packages &all = Open();
   std::vector<uint64_t> hashes;
@@ -782,7 +1004,7 @@ std::string Report() {
                      "buffer copies, {} texture uploads, {} readbacks, {} image copies, {} resolves, {} blits",
                      st.draws.load(), st.windowDraws.load(), st.pipelineBinds.load(), st.stateBinds.load(), compiles,
                      compiles ? double(st.shaderCompileNs.load()) / 1e6 / double(compiles) : 0.0,
-                     st.shaderCompileFailures.load(), g_cache.hits, g_cache.added, st.imageBytes.load() >> 20,
+                     st.shaderCompileFailures.load(), g_cache.hits + g_pack_hits.load(std::memory_order_relaxed), g_cache.added, st.imageBytes.load() >> 20,
                      st.bufferBytes.load() >> 20, st.codeBytes.load() >> 10, st.commandBytes.load() >> 10,
                      st.barriersPrimitives.load(), st.barriersFragments.load(), st.barriersFull.load(),
                      st.barriersImageInvalidate.load(), st.copyBuffer.load(), st.copyUpload.load(), st.copyReadback.load(),
@@ -795,6 +1017,7 @@ std::unique_ptr<plume::RenderShader> CreateGameShader(plume::RenderDevice *, uin
 void InstallShaderCache() {}
 bool PrewarmGameShaders(plume::RenderDevice *, const std::function<void(const PrewarmProgress &)> &) { return false; }
 uint32_t PreloadGameShader(plume::RenderDevice *, uint64_t) { return 0; }
+ShaderReads ShaderReadTotals() { return {}; }
 void CancelPrewarm() {}
 std::string Report() { return {}; }
 

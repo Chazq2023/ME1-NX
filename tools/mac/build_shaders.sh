@@ -24,7 +24,7 @@
 #
 # Output: app/out/renut_switch_release/shader_cache_switch.cpp (compiled into the NRO by tools/mac/build_switch.sh,
 # which replaces its empty placeholder table), and in app/out/renut_switch_release/sd/ the files that go beside the
-# NRO: deko3d_glsl.bin, deko3d_shaders.bin, deko3d_shaders.bin.idx. Work folders under out/shaders/. Log: out/shaders/build.log.
+# NRO: deko3d_glsl.bin, deko3d_shaders.bin. Work folders under out/shaders/. Log: out/shaders/build.log.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tools/mac/env.sh"

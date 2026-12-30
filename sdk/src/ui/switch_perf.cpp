@@ -1441,6 +1441,51 @@ void RexSwitchPerfHitch(u64 start, u64 end) {
   }
 }
 
+/*
+ * ME1-NX (2026-12-30): the busiest threads since the previous call, as " name 12.3" (ms of CPU), the most first, into
+ * out; those under min_ms left out. One caller (the Swap's thread, once a frame): it says where a long frame's time
+ * went without the stack sampler. One kernel call a thread, some tens of microseconds in all.
+ */
+void RexSwitchPerfThreadsSince(char* out, size_t size, double min_ms) {
+  static u32 seen[kMaxThreads];
+  static u64 last[kMaxThreads];
+  struct Busy {
+    double ms;
+    size_t slot;
+  } top[6] = {};
+  size_t count = 0;
+  const double ticks_per_ms = double(armGetSystemTickFreq()) / 1000.0;
+  for (size_t i = 0; i < kMaxThreads; ++i) {
+    const u32 h = g_slots[i].handle.load(std::memory_order_relaxed);
+    if (!h) {
+      seen[i] = 0;
+      continue;
+    }
+    u64 ticks = 0;
+    if (R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, h, UINT64_MAX))) continue;
+    const double ms = seen[i] == h ? double(ticks - last[i]) / ticks_per_ms : 0.0;
+    seen[i] = h;
+    last[i] = ticks;
+    if (!out || ms < min_ms) continue;
+    if (count < 6) {
+      top[count++] = {ms, i};
+    } else if (ms > top[5].ms) {
+      top[5] = {ms, i};
+    } else {
+      continue;
+    }
+    for (size_t k = count - 1; k > 0 && top[k - 1].ms < top[k].ms; --k) std::swap(top[k - 1], top[k]);
+  }
+  if (!out || !size) return;
+  size_t n = 0;
+  out[0] = 0;
+  for (size_t k = 0; k < count && n < size; ++k) {
+    const int w = std::snprintf(out + n, size - n, "%s %s %.1f", k ? "," : "", g_slots[top[k].slot].name, top[k].ms);
+    if (w < 0) break;
+    n += size_t(w);
+  }
+}
+
 void RexSwitchPerfGc(u64 start, u64 end) {
   const u32 i = g_num_gcs.fetch_add(1);
   if (i < kMaxHitches) {

@@ -1185,6 +1185,30 @@ plume::RenderShader *PrebuildShader(const ShaderCacheEntry *entry) {
   return slot.get();
 }
 
+// Requires g_prebuild.mutex (released while the pipeline is built) and a job in the queue.
+void BuildNextLocked(std::unique_lock<std::mutex> &lock) {
+  Job &job = *g_prebuild.queue.front();
+  g_prebuild.queue.pop_front();
+  if (job.stage != Job::Stage::Pending)
+    return;  // the render thread claimed it (TakePrebuilt)
+  job.stage = Job::Stage::Building;
+  ++g_prebuild.building;
+  PipelineInputs inputs;
+  inputs.vertex_shader = PrebuildShader(static_cast<const ShaderCacheEntry *>(job.key.vertex_shader));
+  inputs.pixel_shader = PrebuildShader(static_cast<const ShaderCacheEntry *>(job.key.pixel_shader));
+  inputs.layout = &job.layout;
+  const bool shaders = inputs.vertex_shader && (!job.key.pixel_shader || inputs.pixel_shader);
+  lock.unlock();
+  std::unique_ptr<plume::RenderPipeline> pipeline = shaders ? Build(job.key, inputs) : nullptr;
+  lock.lock();
+  job.pipeline = std::move(pipeline);
+  job.stage = Job::Stage::Done;
+  g_prebuild_epoch.fetch_add(1, std::memory_order_release);  // banjo-nx: g_spec_pending asks again
+  if (--g_prebuild.building == 0 && g_prebuild.queue.empty())
+    g_prebuild.shaders.clear();
+  g_prebuild.done.notify_all();
+}
+
 void PrebuildWorker() {
 #if defined(_WIN32)
   SetThreadDescription(GetCurrentThread(), L"renut pipeline prebuild");
@@ -1212,26 +1236,7 @@ void PrebuildWorker() {
       continue;
     }
 #endif
-    Job &job = *g_prebuild.queue.front();
-    g_prebuild.queue.pop_front();
-    if (job.stage != Job::Stage::Pending)
-      continue;  // the render thread claimed it (TakePrebuilt)
-    job.stage = Job::Stage::Building;
-    ++g_prebuild.building;
-    PipelineInputs inputs;
-    inputs.vertex_shader = PrebuildShader(static_cast<const ShaderCacheEntry *>(job.key.vertex_shader));
-    inputs.pixel_shader = PrebuildShader(static_cast<const ShaderCacheEntry *>(job.key.pixel_shader));
-    inputs.layout = &job.layout;
-    const bool shaders = inputs.vertex_shader && (!job.key.pixel_shader || inputs.pixel_shader);
-    lock.unlock();
-    std::unique_ptr<plume::RenderPipeline> pipeline = shaders ? Build(job.key, inputs) : nullptr;
-    lock.lock();
-    job.pipeline = std::move(pipeline);
-    job.stage = Job::Stage::Done;
-    g_prebuild_epoch.fetch_add(1, std::memory_order_release);  // banjo-nx: g_spec_pending asks again
-    if (--g_prebuild.building == 0 && g_prebuild.queue.empty())
-      g_prebuild.shaders.clear();
-    g_prebuild.done.notify_all();
+    BuildNextLocked(lock);
   }
   if (--g_prebuild.workers == 0)
     g_prebuild.shaders.clear();
@@ -1330,6 +1335,7 @@ std::unordered_set<uint64_t> g_spec_failed;
 // worker has started it, which the caller then builds itself. Render thread.
 // 2026-11-10 (renut_draw_stage_timing): the render thread's waits for a prebuild worker's pipeline and its own builds.
 std::atomic<uint64_t> g_pl_waits{0}, g_pl_wait_ns{0}, g_pl_builds{0}, g_pl_build_ns{0}, g_pl_lock_ns{0};
+std::atomic<uint64_t> g_pl_builds_total{0}, g_pl_build_total_ns{0};  // ME1-NX: never reset (RenderThreadBuildTotals)
 
 plume::RenderPipeline *TakePrebuilt(const PipelineKey &key, uint64_t hash,
                                     std::unique_ptr<plume::RenderPipeline> &out, bool &claimed) {
@@ -1543,9 +1549,12 @@ static plume::RenderPipeline *GetPipelineSlow(const PipelineKey &key, const Pipe
   if (!TakePrebuilt(key, hash, pipeline, claimed)) {
     const auto t0 = std::chrono::steady_clock::now();
     pipeline = Build(key, inputs);
+    const uint64_t build_ns = uint64_t(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     g_pl_builds.fetch_add(1, std::memory_order_relaxed);
-    g_pl_build_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+    g_pl_build_ns.fetch_add(build_ns, std::memory_order_relaxed);
+    g_pl_builds_total.fetch_add(1, std::memory_order_relaxed);
+    g_pl_build_total_ns.fetch_add(build_ns, std::memory_order_relaxed);
     if (pipeline && !claimed)
       g_list.Append(key, hash, *inputs.layout);
   }
@@ -1584,6 +1593,65 @@ void StartPipelinePrebuild() {
     QueueOrWait(*job);
   }
   StartWorkersLocked();  // banjo-nx: shared with the specialised pipelines'
+}
+
+void PrepareListedPipelines(const std::function<bool(uint32_t, uint32_t)> &progress) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto seconds = [&t0] {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  };
+  std::unique_lock lock(g_prebuild.mutex);
+  for (const auto &job : g_prebuild.jobs) {
+    if (job->stage != Job::Stage::Pending || !job->shaders_missing)
+      continue;
+    job->shaders_missing = 0;
+    g_prebuild.queue.push_back(job.get());
+  }
+  g_prebuild.waiting.clear();
+  const u32 total = u32(g_prebuild.queue.size()) + g_prebuild.building;
+  if (!total)
+    return;
+  g_prebuild.work.notify_all();
+  bool more = true;
+  const auto build = [&](std::unique_lock<std::mutex> &l, bool report) {
+    while (more && !g_prebuild.stop && !g_prebuild.queue.empty()) {
+      BuildNextLocked(l);
+      if (!report)
+        continue;
+      const u32 left = std::min(total, u32(g_prebuild.queue.size()) + g_prebuild.building);
+      l.unlock();
+      const bool go_on = progress(total - left, total) && seconds() < 30.0;
+      l.lock();
+      more = more && go_on;
+    }
+  };
+  // The game does not run yet: a second thread beside this one and the workers.
+  lock.unlock();
+  std::thread second([&build] {
+    std::unique_lock l(g_prebuild.mutex);
+    build(l, false);
+  });
+  lock.lock();
+  build(lock, true);
+  // The last ones, on the other threads.
+  while (more && !g_prebuild.stop && (g_prebuild.building || !g_prebuild.queue.empty()) && seconds() < 30.0)
+    g_prebuild.done.wait_for(lock, std::chrono::milliseconds(50));
+  u32 built = 0, failed = 0;
+  for (const auto &job : g_prebuild.jobs) {
+    built += job->stage == Job::Stage::Done && job->pipeline;
+    failed += job->stage == Job::Stage::Done && !job->pipeline;
+  }
+  const size_t left = g_prebuild.queue.size() + g_prebuild.building;
+  lock.unlock();
+  second.join();
+  progress(total - std::min(total, u32(left)), total);
+  RGPU_INFO("Pipeline list: {} of {} pipelines built before the game starts, in {:.2f} s ({} failed, {} left for later)",
+            built, total, seconds(), failed, left);
+}
+
+void RenderThreadBuildCounts(uint64_t &count, uint64_t &ns) {
+  count = g_pl_builds_total.load(std::memory_order_relaxed);
+  ns = g_pl_build_total_ns.load(std::memory_order_relaxed);
 }
 
 void StopPipelinePrebuild() {

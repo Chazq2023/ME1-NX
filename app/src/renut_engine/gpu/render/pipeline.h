@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 #include <plume_render_interface.h>
 
@@ -138,6 +139,14 @@ void SyncPipelineListLocked();
 // layout and host shaders exist; Stop at shutdown.
 void StartPipelinePrebuild();
 void StopPipelinePrebuild();
+// ME1-NX (2026-12-30): every listed pipeline built now, before the game starts (behind the preparation screen), without
+// waiting for the game to make their shaders: they come from the shader package all the same. Called once, after
+// StartPipelinePrebuild, on a thread of its own, which builds too. 'progress' (built, listed) is called as they get
+// ready; when it returns false, or after 30 s, the workers go on with the rest while the game runs.
+void PrepareListedPipelines(const std::function<bool(uint32_t, uint32_t)> &progress);
+
+// ME1-NX, for the [spike] lines (overlay/app_integration.h, RenderThreadBuildTotals).
+void RenderThreadBuildCounts(uint64_t &count, uint64_t &ns);
 
 // The game made a shader object of this cache entry (any thread, any time).
 // pixel: ME1-NX (me1_shader_preload): its generic variants are read ahead.
