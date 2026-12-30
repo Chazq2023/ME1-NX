@@ -2343,6 +2343,23 @@ def pass_powclamp(text, name=None):
     return text[:a] + body + text[b:]
 
 
+def pass_rtclamp(text):
+    """The colour a pixel shader writes is held to what the game's render target can store, before the blending.
+    ME1-NX (2026-12-30, run 6): the scene's target is 7e3 (2_10_10_10_FLOAT) on the Xbox 360: 0 to 31.875 and an alpha
+    of 0 to 1; the hardware brings the colour into that range first and blends then. The host target is 16-bit float and
+    keeps everything: a glow with a negative colour took light away (black spots with yellow rings around the
+    Normandy's lamps), an alpha above 1 darkened what is behind it, and values above 31.875 went into the bloom.
+    The bounds are the last entry of the shared constants (draw.cpp, SharedConstants::output_bounds: lowest, highest
+    colour, highest alpha), filled for each draw from its target's format, so a shader stays one variant.
+    A NaN becomes the lowest value (max gives the other operand), as a target without NaNs stores it."""
+    out = re.compile(r'(\n[ \t]*out_var_SV_Target0 = )(mix\([^;\n]*\));')
+    if 'uvec4 v[85];\n} g_UboShared;' not in text or len(out.findall(text)) != 1:
+        return text
+    text = text.replace('uvec4 v[85];\n} g_UboShared;', 'uvec4 v[86];\n} g_UboShared;')
+    return out.sub(lambda m: f'{m.group(1)}clamp({m.group(2)}, uintBitsToFloat(g_UboShared.v[85u].xxxx), '
+                             'uintBitsToFloat(g_UboShared.v[85u].yyyz));', text)
+
+
 def pass_dotorder(text):
     """A dot product adds its products in the order x, y, z, w of its uniform (else its vertex input, else its first
     swizzled argument). DA2-NX (2026-12-29, run 3): the Xbox 360 adds the four products in one adder, so the game's
@@ -2436,12 +2453,13 @@ PASSES = [
     ('expspec', pass_expspec),  # DAO-NX (2026-12-29, round 31): constant 913, after every other pass
     ('dotorder', pass_dotorder),  # DA2-NX (2026-12-29, run 3): last, the other passes know SPIRV-Cross's forms
     ('powclamp', pass_powclamp),  # DA2-NX (2026-12-29, run 4): after them for the same reason
+    ('rtclamp', pass_rtclamp),  # ME1-NX (2026-12-30, run 6): needs the renderer's SharedConstants::output_bounds
 ]
 DEFAULT = ','.join(name for name, _ in PASSES)
 
 
 # The passes for one stage only.
-STAGE_OF = {'dotorder': 'vert', 'expspec': 'frag', 'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag'}
+STAGE_OF = {'rtclamp': 'frag', 'dotorder': 'vert', 'expspec': 'frag', 'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag'}
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):

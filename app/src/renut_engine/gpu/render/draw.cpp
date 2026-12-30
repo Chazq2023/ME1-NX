@@ -173,6 +173,15 @@ REXCVAR_DEFINE_BOOL(me2_renut_resolve_exp_bias, true, "ME2/Renderer",
 REXCVAR_DEFINE_BOOL(me2_renut_fixed16_resolve_range, true, "ME2/Renderer",
                     "Resolves of 16_16 / 16_16_16_16 (fixed point) targets take the target's -32...32 range: 5 is "
                     "added to the exponent bias. Off = the bias alone (as before 2026-11-14)");
+// ME1-NX (2026-12-30, run 6): what a target can hold on the Xbox 360, given to the pixel shaders (OutputBounds).
+REXCVAR_DEFINE_BOOL(me1_renut_output_clamp, true, "ME1/Renderer",
+                    "Hold what pixel shaders write to the range of the game's render target before the blending (the HDR "
+                    "scene: 0 to 31.875, alpha 0 to 1), as the Xbox 360 does. Off = whatever the host target holds")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(me1_renut_diag_blur, false, "ME1/Diagnostics",
+                    "Log the constants of Mass Effect's motion blur pass and the draws into its velocity target, once a "
+                    "second ('[me1-blur]' lines)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(me2_renut_resolve_fuse_exp_bias, true, "ME2/Renderer",
                     "Apply exponent bias during compatible single-sample deko3d color resolves, avoiding the "
                     "scratch copy and second draw. Off restores separate passes")
@@ -394,6 +403,9 @@ struct SharedConstants {
   // to one tile has the tile's corner (ViewportState::pixel_origin).
   float pixel_origin[2];
   float pad_1352[2];
+  // 1360, ME1-NX (2026-12-30, run 6): the range of the draw's colour target: lowest value, highest colour, highest
+  // alpha (OutputBounds; tools/deko3d_glsl_opt.py, rtclamp: every pixel shader's last step).
+  float output_bounds[4];
 };
 static_assert(offsetof(SharedConstants, sampler_indices) == 384);
 static_assert(offsetof(SharedConstants, booleans) == 512);
@@ -411,7 +423,8 @@ static_assert(offsetof(SharedConstants, point_state) == 1312);
 static_assert(offsetof(SharedConstants, viewport_size) == 1328);
 static_assert(offsetof(SharedConstants, resolution_scale) == 1336);
 static_assert(offsetof(SharedConstants, pixel_origin) == 1344);
-static_assert(sizeof(SharedConstants) == 1360);
+static_assert(offsetof(SharedConstants, output_bounds) == 1360);
+static_assert(sizeof(SharedConstants) == 1376);
 static_assert(sizeof(SharedConstants) == kSharedConstantsUboBytes);
 
 // The guest D3DDevice a draw reads its state from: the live device, or a
@@ -5259,6 +5272,69 @@ void EdramDepthReloadLocked(const GuestDevice &device, u32 texture_mask, const T
 }
 
 // sa2-nx (2026-10-20, sa2_renut_chain_reuse): the previous chain draw's targets and viewport (DrawStateLocked).
+// ME1-NX (2026-12-30, run 6): SharedConstants::output_bounds of a colour target: lowest value, highest colour, highest
+// alpha. The Xenos brings a pixel shader's colour into its target's range before the blending; a host target of another
+// format (7e3 is 16-bit float here) would keep negative colours and alphas above 1. 16-bit fixed targets hold -32...32
+// on the Xenos and their host images -1...1: left to the host.
+void OutputBounds(const HostSurface *target, float (&bounds)[4]) {
+  static const bool on = REXCVAR_GET(me1_renut_output_clamp);
+  constexpr float kMax = std::numeric_limits<float>::max();
+  float lowest = -kMax, colour = kMax, alpha = kMax;
+  if (on && target) {
+    switch (ColorInfoFormat(target->color_info)) {
+    case GpuColorFormat::Fmt8_8_8_8:
+    case GpuColorFormat::Fmt8_8_8_8_Gamma:
+    case GpuColorFormat::Fmt2_10_10_10:
+      lowest = 0.0f, colour = 1.0f, alpha = 1.0f;
+      break;
+    case GpuColorFormat::Fmt2_10_10_10_Float:
+      lowest = 0.0f, colour = 31.875f, alpha = 1.0f;
+      break;
+    default:
+      break;
+    }
+  }
+  bounds[0] = lowest;
+  bounds[1] = colour;
+  bounds[2] = alpha;
+  bounds[3] = 0.0f;
+}
+
+// me1_renut_diag_blur: Unreal's motion blur (pixel shader 84AF2A9047E38101) takes a pixel's movement from the velocity
+// target where a moving mesh wrote one, else from its depth and last frame's camera (c6-c9). Once a second its
+// constants, and the draws into the 16_16 target since the pass before (those on the full path; a repeat of the draw
+// before is not seen here).
+void DiagBlurDraw(const FloatConstants &ps, const d3d::Device &dev, uint64_t ps_hash, const Targets &targets) {
+  static uint32_t velocity_draws = 0;
+  static u32 velocity_info = 0;
+  static std::chrono::steady_clock::time_point next{};
+  if (targets.color_count && targets.colors[0]->format == plume::RenderFormat::R16G16_SNORM) {
+    ++velocity_draws;
+    velocity_info = targets.colors[0]->color_info;
+  }
+  if (ps_hash != 0x84AF2A9047E38101ull)
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= next) {
+    next = now + std::chrono::seconds(1);
+    std::string line;
+    for (u32 r = 0; r < 12; ++r) {
+      const auto *v = reinterpret_cast<const be_u32 *>(ps.Register(r));
+      line += fmt::format(" c{}=({:.5g} {:.5g} {:.5g} {:.5g})", r, std::bit_cast<float>(u32(v[0])),
+                          std::bit_cast<float>(u32(v[1])), std::bit_cast<float>(u32(v[2])),
+                          std::bit_cast<float>(u32(v[3])));
+    }
+    std::string fetch;
+    for (u32 r = 0; r < 4; ++r) {
+      const auto *w = reinterpret_cast<const be_u32 *>(&dev.m_Constants.TextureFetch[r]);
+      fetch += fmt::format(" t{}={:08X}/{:08X}", r, u32(w[1]), u32(w[3]));
+    }
+    RGPU_INFO("[me1-blur] {} draws into the velocity target (color info {:08X}) since the pass before;{};{}",
+              velocity_draws, velocity_info, line, fetch);
+  }
+  velocity_draws = 0;
+}
+
 struct TargetsReuse {
   uint64_t seq = 0, epoch = 0;
   u32 va[d3d::kMaxRenderTargets + 1] = {};       // the device's render target words and its depth word
@@ -6055,6 +6131,10 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   sc.viewport_size[1] = viewport.guest_size[1];
   sc.resolution_scale = targets.scale.Factor();
   std::memcpy(sc.pixel_origin, viewport.pixel_origin, sizeof(sc.pixel_origin));  // Renut upstream 574b488
+  OutputBounds(targets.color_count ? targets.colors[0] : nullptr, sc.output_bounds);  // ME1-NX (run 6)
+  static const bool diag_blur = REXCVAR_GET(me1_renut_diag_blur);
+  if (diag_blur)
+    DiagBlurDraw(DrawFloatConstants(device_state, replay, true), dev, draw_ps_hash, targets);
   if (call.primitive == kPointList) {
     // PA_SU_POINT_SIZE: height 0-15, width 16-31, half the size in 12.4 fixed
     // point (SetRenderState_PointSize 0x8264C048 stores the size * 8);

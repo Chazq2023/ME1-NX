@@ -172,7 +172,9 @@ class Me1App : public rex::ReXApp {
            // xthread.cpp); the others, the rendering thread first, share the rest.
            "switch_main_core_thread = \"Main Thread\"\n"
            // The GPU profile (one frame in 30 timed per pass and pixel shader, a table every 10 s in the log) is for test
-           // builds: renut_gpu_profile = 10 and banjo_renut_diag_gpu_shaders = true in me1.toml.
+           // builds, as the motion blur's constants are (one line a second): text in the log only. To be taken out
+           // again for a release.
+           "renut_gpu_profile = 10\nbanjo_renut_diag_gpu_shaders = true\nme1_renut_diag_blur = true\n"
            // The game's data is over FAT32's 4 GB file limit, so the console's single-file pack builder would always give
            // up, after listing the whole folder. A split pack built on the computer
            // (tools/build_asset_pack.py --split-mb) is still mounted when present: asset_pack stays on.
@@ -183,6 +185,10 @@ class Me1App : public rex::ReXApp {
            // Mass Effect draws its scene with 2x MSAA in two tiles; the renderer draws it once, single-sample (less GPU
            // time and memory; FXAA in the upscale).
            "me2_renut_no_game_msaa = true\n"
+           // The velocity target of the motion blur (16_16) keeps 0 to 1 with 0.5 for "still" and is resolved without an
+           // exponent bias. The bias of 5 that ME2's port adds to such resolves made every value 32 times larger: every
+           // moving mesh was blurred at the greatest speed (run 6).
+           "me2_renut_fixed16_resolve_range = false\n"
            // The movies' pixel shaders (Y, Cr, Cb, and with alpha; the game compiles them at start): the final pass starts
            // at its own size with them, so that the 720p films do not go through the scene's 540p.
            "me2_renut_ui_native_starters = \"FAB2A8BDFF73AB07,046E437916ECE41E\"\n";

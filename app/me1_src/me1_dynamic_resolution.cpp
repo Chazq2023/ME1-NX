@@ -15,6 +15,9 @@
 //   so a frame held back by the CPU never lowers the resolution:
 //   - down a step when the GPU has taken more than me1_dynamic_down_ms (32.0: 30 fps is 33.3 ms) for
 //     me1_dynamic_down_s (0.5 s);
+//     ME1-NX (2026-12-30, run 6): or when the last four frames took more than me1_dynamic_fast_down_ms (33.5) for
+//     me1_dynamic_fast_down_s (0.15 s): at the cutscene's cuts to the Normandy's deck (22 to 37 ms) the half second's
+//     average and its wait were a second of 35 to 45 ms frames; a single long frame at a cut does not reach it;
 //   - up a step when the GPU's time, as it would be at the step above, stays under me1_dynamic_up_ms (30.5) for
 //     me1_dynamic_up_s (2 s): the time now, of which me1_dynamic_scaled_share (0.7) grows with the pixels and the rest
 //     (FSR, the HUD, the shadow map, per-draw work) does not;
@@ -40,6 +43,11 @@ REXCVAR_DEFINE_DOUBLE(me1_dynamic_down_ms, 32.0, "ME1/Renderer",
                       "Dynamic resolution: a step down when the GPU's time a frame stays above this (ms)");
 REXCVAR_DEFINE_DOUBLE(me1_dynamic_down_s, 0.5, "ME1/Renderer",
                       "Dynamic resolution: how long the GPU's time must stay above me1_dynamic_down_ms (s)");
+REXCVAR_DEFINE_DOUBLE(me1_dynamic_fast_down_ms, 33.5, "ME1/Renderer",
+                      "Dynamic resolution: a step down at once when the GPU's last four frames stay above this (ms); 0 = "
+                      "only me1_dynamic_down_ms");
+REXCVAR_DEFINE_DOUBLE(me1_dynamic_fast_down_s, 0.15, "ME1/Renderer",
+                      "Dynamic resolution: how long the last four frames' time must stay above me1_dynamic_fast_down_ms (s)");
 REXCVAR_DEFINE_DOUBLE(me1_dynamic_up_ms, 30.5, "ME1/Renderer",
                       "Dynamic resolution: a step up when the GPU's time, as it would be one step higher, stays under "
                       "this (ms)");
@@ -66,8 +74,8 @@ struct Governor {
   bool docked = false;
   int32_t top = 0;      // the menu's height for the mode
   int32_t height = 0;   // the height now
-  Clock::time_point changed{}, over_since{}, room_since{};
-  bool over = false, room = false;
+  Clock::time_point changed{}, over_since{}, room_since{}, quick_since{};
+  bool over = false, room = false, quick = false;
   bool last_was_up = false;
   double hold_s = 0.0;
   // The 10 s report.
@@ -119,7 +127,7 @@ void Change(int32_t to, Clock::time_point now, float gpu_ms, double predicted_ms
   g.last_was_up = up;
   g.height = to;
   g.changed = now;
-  g.over = g.room = false;
+  g.over = g.room = g.quick = false;
 }
 
 }  // namespace
@@ -144,7 +152,7 @@ int32_t Me1DynamicHeight(bool docked, int32_t chosen) {
     g.top = chosen;
     g.height = chosen;
     g.changed = now;
-    g.over = g.room = g.last_was_up = false;
+    g.over = g.room = g.quick = g.last_was_up = false;
     g.hold_s = base_hold;
     g.last_tick = now;
   }
@@ -173,6 +181,22 @@ int32_t Me1DynamicHeight(bool docked, int32_t chosen) {
     g.hold_s = base_hold;
 
   const int i = IndexOf(g.height);
+  // Down, quickly: the last few frames are clearly over (run 6).
+  static const double fast_ms = REXCVAR_GET(me1_dynamic_fast_down_ms);
+  static const double fast_s = REXCVAR_GET(me1_dynamic_fast_down_s);
+  const float quick_ms = QuickGpuFrameMs();
+  if (g.height > floor && i > 0 && fast_ms > 0.0 && quick_ms > fast_ms) {
+    if (!g.quick) {
+      g.quick = true;
+      g.quick_since = now;
+    } else if (std::chrono::duration<double>(now - g.quick_since).count() >= fast_s) {
+      Change(kHeights[i - 1], now, quick_ms, 0.0);
+      g_height_now.store(g.height, std::memory_order_relaxed);
+      return g.height;
+    }
+  } else {
+    g.quick = false;
+  }
   // Down.
   if (g.height > floor && i > 0 && gpu_ms > down_ms) {
     if (!g.over) {

@@ -51,6 +51,14 @@ only; it writes `me1_hook_map.h`, whose hashes the device creation hook checks a
   header: colour format 3 (7e3) becomes 12, 2 becomes 10, the same pixels blended with more bits. The game switches it on
   its HDR scene within a frame, and the render thread reads the header a little later, so either can be found there:
   `ColorInfoFormat` (`render/format.h`) makes them one.
+- **What a target can hold**: the HDR scene's 7e3 format keeps 0 to 31.875 and an alpha of 0 to 1, and the Xenos brings
+  a pixel shader's colour into that range before it blends. The host target is 16-bit float, so the pixel shaders do it
+  themselves as their last step (`rtclamp` in `tools/deko3d_glsl_opt.py`, `OutputBounds` in `render/draw.cpp`): without it
+  negative glows took light away and left black spots around the lamps. The program and the shader files belong together
+  from here on: shaders with the step need a program that fills the bounds.
+- **The motion blur's velocity target** (16_16) keeps 0 to 1 with 0.5 for "still", resolved without an exponent bias
+  (`me2_renut_fixed16_resolve_range` is off here; ME2's port multiplied it by 32, and every moving mesh was blurred at
+  the greatest speed).
 - Occlusion queries: Unreal's reader (`sub_826E7C98`) loops up to 100,000 times until the answer is there, then divides
   the count by the samples a pixel.
 

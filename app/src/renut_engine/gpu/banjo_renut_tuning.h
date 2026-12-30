@@ -88,6 +88,8 @@ inline bool Me1OcclusionAbOff() { return g_ab_off.load(std::memory_order_relaxed
 inline bool GameAnisotropyOn() { return g_ab_off.load(std::memory_order_relaxed) != 20; }
 // DAO-NX (2026-12-29): the GPU's time a frame over about the last half second, ms (0 before the first frame); any thread.
 float RecentGpuFrameMs();
+// ME1-NX (2026-12-30, run 6): the same over about the last four frames.
+float QuickGpuFrameMs();
 // DAO-NX (2026-12-29, me1_dynamic_resolution; app/me1_src/me1_dynamic_resolution.cpp): the scene's height for the
 // mode, from the menu's 'chosen', at each Swap's latch (render thread); and the height it chose last (0 = off).
 int32_t Me1DynamicHeight(bool docked, int32_t chosen);

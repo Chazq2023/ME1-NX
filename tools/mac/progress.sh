@@ -43,7 +43,7 @@ running() { pgrep -f "[${1:0:1}]${1:1}" > /dev/null; }  # [t]ools/...: not anoth
 shown=0
 while :; do
   lines=()
-  running tools/mac/build_shaders.sh && lines+=("$(shaders)")
+  { running tools/mac/build_shaders.sh || running tools/mac/package_shaders.sh; } && lines+=("$(shaders)")
   if running tools/mac/build_switch.sh; then
     n=$(grep -oE '^\[[0-9]+/[0-9]+\]' out/nx-dev-build.log 2>/dev/null | tail -1 | tr -d '[]')
     lines+=("NRO  $(bar "${n%/*}" "${n#*/}")")

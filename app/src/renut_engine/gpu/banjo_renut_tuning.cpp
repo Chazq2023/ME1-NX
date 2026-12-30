@@ -662,6 +662,7 @@ Stats g_stats;
 std::atomic<uint64_t> g_draws_counted{0};
 std::atomic<uint64_t> g_game_frames_total{0};
 std::atomic<float> g_recent_gpu_ms{0.0f};
+std::atomic<float> g_quick_gpu_ms{0.0f};  // ME1-NX (2026-12-30, run 6): the last few frames only (dynamic resolution)
 
 const char *AbName(int target) {
   switch (target) {
@@ -956,6 +957,9 @@ void StatsGpuFrame(double ms) {
   // About the last half second at 30 fps: each frame weighs 1/16.
   const float recent = g_recent_gpu_ms.load(std::memory_order_relaxed);
   g_recent_gpu_ms.store(recent > 0.0f ? recent + (float(ms) - recent) / 16.0f : float(ms), std::memory_order_relaxed);
+  // ME1-NX (run 6): and about the last four frames: each weighs 1/4.
+  const float quick = g_quick_gpu_ms.load(std::memory_order_relaxed);
+  g_quick_gpu_ms.store(quick > 0.0f ? quick + (float(ms) - quick) / 4.0f : float(ms), std::memory_order_relaxed);
   std::lock_guard lock(g_stats.mutex);
   ++g_stats.total.gpu_frames;
   g_stats.total.gpu_ms += ms;
@@ -1502,6 +1506,10 @@ void CountSharedConstants(bool reused) {
 
 float RecentGpuFrameMs() {
   return g_recent_gpu_ms.load(std::memory_order_relaxed);
+}
+
+float QuickGpuFrameMs() {
+  return g_quick_gpu_ms.load(std::memory_order_relaxed);
 }
 
 uint64_t GameFramesTotal() {
