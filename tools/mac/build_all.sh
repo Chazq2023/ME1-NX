@@ -2,9 +2,12 @@
 # ME1-NX: everything from your own game files to a folder you copy onto the SD card, in one command (macOS).
 #
 #   bash tools/mac/build_all.sh --disc "Mass Effect.iso" [--dlc dlc]
+#   bash tools/mac/build_all.sh --captured "/Volumes/<SD>/switch/me1-nx"     once, after the first start on the Switch
 #
 #   --disc PATH   your Xbox 360 disc image (.iso) of Mass Effect (media ID 38575660); there is no title update to add
 #   --dlc PATH    optional: the folder of your downloaded DLC packages
+#   --captured PATH   the port's folder on the SD card after a first start: the shaders the game made itself while it ran
+#                 (its movies', menus' and text's; no disc has them) are added to the build
 #   --jobs N      parallel compiles (default 6; each needs 1-2 GB of RAM)
 #   --fresh       redo the code generation and the shaders even when their output is already there
 #   --any-media   go on with a disc whose media ID is not the tested one (it will most likely not work)
@@ -12,7 +15,7 @@
 #
 # The toolchain (README, "Building", step 0) must be installed first. Every step that already has its output is
 # skipped, so the script can be run again after an interruption or a `git pull`: the NRO is always brought up to date
-# (only what changed is compiled again). The first run takes several hours: Mass Effect has 30,000 shaders.
+# (only what changed is compiled again). The first run takes a few hours: Mass Effect has 30,000 shaders.
 #
 # Output: out/release_sd/, the layout of the SD card's root (switch/me1-nx/: me1.nro, the shader files, game_root/
 # and, with --dlc, me1/ with the DLC). On APFS its files are clones of the build's: no extra space.
@@ -21,13 +24,14 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 
-DISC="" DLC="" JOBS_ARG=6 FRESH=0 ANY_MEDIA=0 DRY=0
+DISC="" DLC="" CAPTURED="" JOBS_ARG=6 FRESH=0 ANY_MEDIA=0 DRY=0
 TESTED_MEDIA=38575660
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --disc) DISC=${2:-}; shift 2 ;;
     --dlc) DLC=${2:-}; shift 2 ;;
+    --captured) CAPTURED=${2:-}; shift 2 ;;
     --jobs) JOBS_ARG=${2:-6}; shift 2 ;;
     --fresh) FRESH=1; shift ;;
     --any-media) ANY_MEDIA=1; shift ;;
@@ -66,6 +70,11 @@ if ! have_game; then
   [ -f "$DISC" ] || die "--disc: $DISC not found"
 fi
 if [ -n "$DLC" ] && [ ! -e "$DLC" ]; then die "--dlc: $DLC not found"; fi
+if [ -n "$CAPTURED" ]; then
+  [ "$(basename "$CAPTURED")" = shader_capture ] && CAPTURED=$(dirname "$CAPTURED")
+  ls "$CAPTURED"/shader_capture/[pv]s_*.bin > /dev/null 2>&1 ||
+    die "--captured: no shaders in $CAPTURED/shader_capture (start the game on the Switch once, up to its main menu)"
+fi
 free_gb=$(df -g . | awk 'NR==2 {print $4}')
 echo "   free disk space: ${free_gb} GB"
 [ "$free_gb" -ge 25 ] || echo "   WARNING: less than 25 GB free; the build may run out of space"
@@ -133,6 +142,13 @@ REL=app/out/renut_switch_release
 if [ -f "$REL/shader_cache_switch.cpp" ] && [ -f "$REL/deko3d_shaders_all.bin" ] && [ "$FRESH" = 0 ]; then
   skip "converted shaders ($REL)"
 else run "converting and precompiling (log: out/shaders/build.log)" bash tools/mac/build_shaders.sh; fi
+add_captured() {
+  mkdir -p out/shaders/capture out/shaders/pipeline_lists
+  cp -X "$CAPTURED"/shader_capture/[pv]s_*.bin out/shaders/capture/
+  [ ! -f "$CAPTURED/pipeline_list.bin" ] || cp -X "$CAPTURED/pipeline_list.bin" out/shaders/pipeline_lists/console.bin
+  bash tools/mac/add_shaders.sh
+}
+if [ -n "$CAPTURED" ]; then run "adding the shaders captured on the console (log: out/shaders/add.log)" add_captured; fi
 
 # --- 7. The NRO ----------------------------------------------------------------------------------------------------
 step "7/9 the NRO (first time 20-30 min, then less)"

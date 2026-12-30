@@ -45,7 +45,9 @@ while :; do
   lines=()
   { running tools/mac/build_shaders.sh || running tools/mac/package_shaders.sh; } && lines+=("$(shaders)")
   if running tools/mac/build_switch.sh; then
-    n=$(grep -oE '^\[[0-9]+/[0-9]+\]' out/nx-dev-build.log 2>/dev/null | tail -1 | tr -d '[]')
+    # The newest build's log: the test build's (out/nx-dev) or the release build's (out/nx), whose last step, the
+    # link-time optimisation, takes minutes without a line.
+    n=$(grep -oE '^\[[0-9]+/[0-9]+\]' "$(ls -t out/nx*-build.log 2>/dev/null | head -1)" 2>/dev/null | tail -1 | tr -d '[]')
     lines+=("NRO  $(bar "${n%/*}" "${n#*/}")")
   fi
   running tools/me1_upload.py && lines+=("copy to the Switch  $(tail -1 out/upload.log 2>/dev/null)")

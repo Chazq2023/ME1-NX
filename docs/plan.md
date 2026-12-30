@@ -29,10 +29,10 @@ point is the profile of the sister ports (`config/sys-clk/config.ini`): CPU 1224
 1. **Base and codegen**: DAO2-NX's tree, ME1's manifest, overrides and options; the generator runs clean. Done.
 2. **Direct3D map** for XDK 4802 (`tools/me1_d3d_map.py`), the device layout and the hooks. Written and compiled; all 30
    hooks replace the game's functions in the linked program, and no direct call goes past one.
-3. **Milestone 1**: an NRO that builds (2026-12-30: it links, 42 MB without the shader table), boots and logs (not run
-   on a console yet).
-4. **Shaders**: `tools/mac/build_shaders.sh` over all 30,830 (disc and DLC: `tools/me1_extract_shaders.py --dlc`).
-5. **Playable**: rendering faults, saves, sound, movies, the DLC, the options menu.
+3. **Milestone 1**: an NRO that builds, boots and logs. Done (2026-12-30).
+4. **Shaders**: `tools/mac/build_shaders.sh` over all 30,830 (disc and DLC: `tools/me1_extract_shaders.py --dlc`). Done.
+5. **Playable**: rendering faults, saves, sound, movies, the DLC, the options menu. The beginning of the game plays and
+   saves; open: the water's ripple rings and a blue glow around lamps are too bright, the DLC's missions, docked play.
 6. **Performance** to the targets, then the release (source, forwarder and clock profile only).
 
 ## Direct3D
@@ -92,9 +92,10 @@ costs a pause of 80 to 90 ms every 10 s (run 12): it is off unless a stutter is 
 What it found is native now (`app/me1_src/me1_native_cpu.cpp`; times on the console, CPU 1326 MHz):
 
 - Unreal's garbage collection (`sub_82302CF0`), every 30 s and whenever a fight asks for it: 55 to 60 ms. Run 12's version
-  had prefetches (the recompiler drops `dcbt`), still on one core, and was a quarter faster. Run 13's shares the marking
-  between the game's thread and three helpers, one a core (`me1_native_gc`, `me1_native_gc_helpers`).
-- Scaleform's glyph packer (`sub_82B5FE38`), ~80 ms for each movie opened for the first time; 13 to 17 ms in run 12
+  had prefetches (the recompiler drops `dcbt`), still on one core, and was a quarter faster. Run 14's shares the marking
+  between the game's thread and three helpers, one a core (`me1_native_gc`, `me1_native_gc_helpers`): 15 to 20 ms with
+  65,000 objects, 350,000 references. The one every 30 s no longer makes a long frame.
+- Scaleform's glyph packer (`sub_82B5FE38`), ~80 ms for each movie opened for the first time; 4 to 6 ms in run 14
   (`me1_native_glyph_packer`).
 - The next object of a class (`sub_82210970`), 30 ms when a script asks, and the number of a name (`sub_82389648`), 27 ms in
   one frame of a dialogue (`me1_native_lookups`).
@@ -103,7 +104,11 @@ Threads on the console: its C library has no detach (`std::thread::detach()` thr
 at the first collection; `build_switch.sh` refuses it now, `StartLongLivedThread` is the way), and its system never takes a
 core from a thread for one of a lower priority, so nothing may wait for another thread without sleeping in between.
 
-The log has a `[gc]` line a collection and a `[glyphs]` line a font.
+Still there in run 14: ~150 ms when some menus open, frames of 40 to 60 ms for a second or two in busy fights, and a
+full collection with its deletions (28 to 110 ms, at loads).
+
+A release writes no log (`log_to_file`, `switch_profile_report` and the diagnostics are off in the built-in settings;
+`me1.toml` turns them on). The log has a `[gc]` line a collection and a `[glyphs]` line a font.
 
 `tools/tests/native_cpu`: `native_test.py` runs the game's own code (in an interpreter) and the native file on the same
 memory and compares; `planted.py` checks that it notices mistakes; `gc_threads.sh` is the collection's threads on a heap of
