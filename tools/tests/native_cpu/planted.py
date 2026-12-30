@@ -9,7 +9,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 ap = argparse.ArgumentParser()
 ap.add_argument('--image', default=os.path.join(ROOT, 'out/default_image.bin'))
 ap.add_argument('--seconds', type=float, default=25)
-ap.add_argument('--only', default='', help='one part: gc, packer, objects, names')
+ap.add_argument('--only', default='', help='one part: gc, purge, packer, objects, names')
 A = ap.parse_args()
 GC, PACK, NAMES, HOOKS = 'me1_gc_mark.h', 'me1_rect_packer.h', 'me1_object_names.h', 'me1_native_cpu.cpp'
 MISTAKES = (   # part, file, what is there, what is put in its place
@@ -20,6 +20,12 @@ MISTAKES = (   # part, file, what is there, what is put in its place
     ('gc', GC, 'returns = (p->L32(tokens + (to - 1) * 4) >> 24) - (skip >> 24);', 'returns = 0;'),
     ('gc', HOOKS, 'if (Load(base, kPurging) || Load(base, kToPurge)) purge();', 'if (Load(base, kToPurge)) purge();'),
     ('gc', HOOKS, 'Store(base, kObjectsSeen, counts.seen);', 'Store(base, kObjectsSeen, counts.seen + 1);'),
+    ('purge', HOOKS, 'if (Load(base, obj + 4) != 0xFFFFFFFFu && !(flags & 0x10000)) {', 'if (!(flags & 0x10000)) {'),
+    ('purge', HOOKS, '(flags & ~0x20u) | 0x10000', 'flags | 0x10000'),
+    ('purge', HOOKS, 'if (next) Store(base, kPurgeIndex, uint32_t(++index));', 'Store(base, kPurgeIndex, uint32_t(++index));'),
+    ('purge', HOOKS, 'Store(base, kFreeingFlagged, before);', ''),
+    ('purge', HOOKS, 'Store(base, kPurgeIndex, Load(base, kFirstCollected));', 'Store(base, kPurgeIndex, 0);'),
+    ('purge', HOOKS, 'if (Load(base, kKeepSeen)) ', ''),
     ('packer', PACK, 'if (low >= std::min(', 'if (low > std::min('),
     ('packer', PACK, 'ax < r.x2 && ay >= r.y1', 'ax <= r.x2 && ay >= r.y1'),
     ('packer', PACK, 'return Free({r.x1, Sum(r.x1, s.w), r.y2, Sum(r.y2, s.h)}) ||', 'return'),

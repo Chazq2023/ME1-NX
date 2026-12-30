@@ -39,6 +39,9 @@
 #include "renut_engine/gpu/guest/guest_records.h"
 #include "renut_engine/gpu/overlay/app_integration.h"
 #include "sa2_capture.h"
+#if __has_include("me1_build_stamp.h")
+#include "me1_build_stamp.h"
+#endif
 #if REX_PLATFORM_SWITCH
 #include <imgui.h>
 #include <rex/ui/imgui_dialog.h>
@@ -154,7 +157,13 @@ class Me1App : public rex::ReXApp {
            // A release writes no logs and measures nothing. To look for a problem, me1.toml: log_to_file = true (the log),
            // and as needed switch_profile_report (threads, every 10 s), me1_diag_spike_threads (what every thread did in a
            // long frame), renut_gpu_profile = 10 with banjo_renut_diag_gpu_shaders (GPU time per pass and shader).
-           "log_to_file = false\nswitch_profile_report = false\n"
+           // LOG=1 bash tools/mac/build_switch.sh makes a test build, with the first of them and me1_diag_tick on.
+#if defined(ME1_TEST_LOG)
+           "log_to_file = true\nme1_diag_tick = true\nme1_diag_spike_threads = true\n"
+#else
+           "log_to_file = false\n"
+#endif
+           "switch_profile_report = false\n"
            // A and B as the Switch names them (the Switch's A confirms, as the 360's A); X and Y stay by position.
            "input_p1_a = \"A\"\ninput_p1_b = \"B\"\ninput_p2_a = \"A\"\ninput_p2_b = \"B\"\n"
            // The targets of DAO and DA2, whose options this port has too: the scene at 540p handheld (render-scale code
@@ -211,8 +220,7 @@ class Me1App : public rex::ReXApp {
     sa2::enh::Resolve();
     REXLOG_INFO("[me1] Mass Effect (4D5307E8, version 0.0.0.21) on Renut; game hooks {}; built {} {}",
                 RENUT_GAME_HOOKS ? "on" : "OFF (no guest function taken over)", __DATE__, __TIME__);
-#if __has_include("me1_build_stamp.h")
-#include "me1_build_stamp.h"
+#if defined(ME1_BUILD_STAMP)
     REXLOG_INFO("[me1] build stamp {}", ME1_BUILD_STAMP);
 #else
     REXLOG_INFO("[me1] build stamp: none (not a build script build)");

@@ -30,6 +30,7 @@
 #include "me1_gc_mark.h"
 #include "me1_object_names.h"
 #include "me1_rect_packer.h"
+#include "me1_tick.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // StartLongLivedThread
 
 #if REX_PLATFORM_SWITCH
@@ -197,6 +198,11 @@ constexpr uint32_t kObjectsPurged = 0x82EAE954u;   // and how many were deleted 
 constexpr uint32_t kCollecting = 0x82EAA088u;      // a collection is running
 constexpr uint32_t kPurging = 0x82EAE9D8u;         // the deletion of the last one's objects has begun
 constexpr uint32_t kToPurge = 0x82EAE9E0u;         // there are objects to delete
+constexpr uint32_t kFinished = 0x82EAE9DCu;        // each has let go of what it holds; now the memory
+constexpr uint32_t kPurgeIndex = 0x82EAE9E4u;      // how far in GObjObjects
+constexpr uint32_t kPurgeLooks = 0x82EC52B4u;      // counted for the game's own look at the clock
+constexpr uint32_t kKeepSeen = 0x82EAC8C8u;        // set: kObjectsSeen becomes the number deleted
+constexpr uint32_t kFreeing = 0x82EAC8E4u, kFreeingFlagged = 0x82EAA09Cu;  // while an object is freed; and its flag 0x200
 constexpr uint32_t kBefore = 0x82E87454u, kAfter = 0x82E8742Cu;  // ten functions each, called around a collection
 constexpr uint32_t kListener = 0x82EAA0ACu;        // an object told (virtual +12) once the destruction has begun
 constexpr uint32_t kPurgeTime = 0x821BEA10u;       // the time argument of a purge without a limit
@@ -283,6 +289,7 @@ void GcHelpers::Thread() {
 
 // void UObject::CollectGarbage(EObjectFlags keep, UBOOL full) [sub_82302CF0]
 REX_HOOK_RAW(sub_82302CF0) {
+  const me1::tick::Scope part(&ctx, me1::tick::kGc);
   const auto start = Clock::now();
   if (!REXCVAR_GET(me1_native_gc)) {
     __imp__sub_82302CF0(ctx, base);
@@ -301,6 +308,7 @@ REX_HOOK_RAW(sub_82302CF0) {
     float seconds;
     std::memcpy(&seconds, &bits, 4);
     ctx.f1.f64 = double(seconds);
+    const me1::tick::Scope part(&ctx, me1::tick::kPurge);
     Call(__imp__sub_823029B8, ctx, base, 0);
   };
 
@@ -344,6 +352,87 @@ REX_HOOK_RAW(sub_82302CF0) {
               "game's own code too; {} references, {} cleared)",
               MsSince(start), full ? " with the deletion" : "", pass_ms, unreachable.size(), counts.seen, g_gc.Threads(),
               counts.followed, counts.own_code, counts.references, counts.cleared);
+}
+
+// void UObject::IncrementalPurgeGarbage(UBOOL bUseTimeLimit, FLOAT) [sub_823029B8]: a slice a frame of what a collection
+// left to do. First every object found unreachable is told (IsReadyForFinishDestroy, virtual +44, until it is; then
+// FinishDestroy, +48), then each is deleted (+8). The game stops after 2 ms (it does not read the second argument), but
+// while deleting it looks at the clock only every 100 places of the list: here after every object, and the slice is
+// smaller in a frame that is full.
+REX_HOOK_RAW(sub_823029B8) {
+  const me1::tick::Scope part(&ctx, me1::tick::kPurge);
+  if (!REXCVAR_GET(me1_native_gc)) return __imp__sub_823029B8(ctx, base);
+  if (!Load(base, kToPurge)) return;
+  const auto start = Clock::now();
+  const bool timed = ctx.r3.u32 != 0;
+  const double limit_ms = part.inside() ? me1::tick::Limit(2.0, 1.0) : 2.0;
+  const auto over = [&] { return timed && MsSince(start) > limit_ms; };
+  const Frame frame(ctx, base, 224);
+  const auto virtual_function = [&](uint32_t obj, uint32_t at) {
+    return GcHost::Functions().Get(Load(base, Load(base, obj) + at));
+  };
+  const auto lost = [&](uint32_t obj) { return obj && (base[obj + me1::kGcFlagLostByte] & me1::kGcFlagLost); };
+  const auto count = [&] { return int32_t(Load(base, kObjects + 4)); };
+  const auto object = [&](int32_t i) { return Load(base, Load(base, kObjects) + uint32_t(i) * 4); };
+  constexpr int32_t kLook = 64;  // places without an object to delete pass quickly
+
+  Store(base, kCollecting, 1);
+  Store(base, kPurging, 1);
+  int32_t index = int32_t(Load(base, kPurgeIndex));
+  bool late = false;
+  if (!Load(base, kFinished)) {
+    while (!late && index < count()) {
+      const uint32_t obj = object(index);
+      bool work = false, next = true;
+      if (lost(obj)) {
+        work = true;
+        next = Call(virtual_function(obj, 44), ctx, base, obj) != 0;
+        if (next) {
+          Store(base, kObjectsPurged, Load(base, kObjectsPurged) + 1);
+          const uint32_t flags = Load(base, obj + 12);
+          if (Load(base, obj + 4) != 0xFFFFFFFFu && !(flags & 0x10000)) {
+            Store(base, obj + 12, (flags & ~0x20u) | 0x10000);
+            Call(virtual_function(obj, 48), ctx, base, obj);
+          }
+        }
+        index = int32_t(Load(base, kPurgeIndex));
+      }
+      if (next) Store(base, kPurgeIndex, uint32_t(++index));
+      Store(base, kPurgeLooks, Load(base, kPurgeLooks) + 1);
+      if (work || index % kLook == 0) late = over();
+    }
+    if (index == count()) {
+      Store(base, kFinished, 1);
+      Store(base, kPurgeIndex, 0);
+      index = 0;
+    }
+  }
+  if (Load(base, kFinished) && !late) {
+    while (!late && index < count()) {
+      const uint32_t obj = object(index);
+      const bool work = lost(obj);
+      if (work) {
+        const uint32_t before = Load(base, kFreeingFlagged);
+        Store(base, kFreeingFlagged, (Load(base, obj + 12) & 0x200) != 0);
+        Store(base, kFreeing, 1);
+        Call(virtual_function(obj, 8), ctx, base, obj, 1);
+        Store(base, kFreeingFlagged, before);
+        Store(base, kFreeing, 0);
+        index = int32_t(Load(base, kPurgeIndex));
+        if (part.inside()) ++me1::tick::g_state.deleted;
+      }
+      Store(base, kPurgeIndex, uint32_t(++index));
+      if (work || index % kLook == 0) late = over();
+    }
+    if (index == count()) {
+      Store(base, kPurging, 0);
+      Store(base, kFinished, 0);
+      Store(base, kToPurge, 0);
+      Store(base, kPurgeIndex, Load(base, kFirstCollected));
+      if (Load(base, kKeepSeen)) Store(base, kObjectsSeen, Load(base, kObjectsPurged));
+    }
+  }
+  Store(base, kCollecting, 0);
 }
 
 // ---- lookups ----

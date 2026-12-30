@@ -51,6 +51,7 @@ set(MGR_SOURCES
     me1_src/me1_frame_diag.cpp
     me1_src/me1_options_menu.cpp
     me1_src/me1_native_cpu.cpp
+    me1_src/me1_tick.cpp
 )
 # Diagnostic: counting hooks on every function of the Direct3D range (tools/mgr_d3d_census.py writes the source).
 option(MGR_D3D_CENSUS "Count the calls of every Direct3D-range function per frame (diagnostic build)" OFF)

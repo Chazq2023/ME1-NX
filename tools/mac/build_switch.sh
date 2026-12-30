@@ -15,6 +15,7 @@
 #   BUILD_DIR (default out/nx-dev, or out/nx with DEV=0) the build folder: a second build can compile beside one
 #            that is still linking.
 #   ME1_RENUT_GAME_HOOKS (default ON)  Renut's hooks on the game's own Direct3D; OFF: the renderer without them.
+#   LOG=1 (default 0): a test build: it writes logs/ on the SD card and measures; without it nothing is written.
 #   PGO=generate|use (default none), PGO_DIR (default out/pgo/profile): profile-guided builds, as Lazarus's docs/pgo.md.
 #            generate: an instrumented NRO (out/nx-pgogen, no LTO) that writes pgo/sa2_pgo_<N>.stream next to itself
 #            every 2 minutes and on HOME; bash tools/mac/pgo_merge.sh <folder with the streams> turns them into the
@@ -136,6 +137,8 @@ step_build() {
   printf '#define ME1_BUILD_STAMP "%s %s%s"\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "$(git -C "$ROOT" rev-parse --short HEAD)" "$(git -C "$ROOT" diff --quiet || echo '+dirty')" \
     > "$ROOT/app/me1_src/me1_build_stamp.h"
+  # LOG=1: a test build, which writes its log and what each frame of the game's thread was spent on (me1_main.cpp).
+  [ "${LOG:-0}" = 1 ] && echo '#define ME1_TEST_LOG 1' >> "$ROOT/app/me1_src/me1_build_stamp.h"
   local t0=$(date +%s)
   cmake --build "$BUILD" --target sa2 -j "$JOBS" > "$BUILD-build.log" 2>&1 ||
     { grep -n -m 30 -E "error|undefined reference" "$BUILD-build.log"; tail -20 "$BUILD-build.log"; exit 1; }

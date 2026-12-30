@@ -217,27 +217,42 @@ bool AllSigned(const TextureFetch &fetch) {
 }
 
 // me2-nx-deko (me2_renut_texture_gamma): the sRGB host format for a texture whose X, Y and Z (before the swizzle, the
-// order the host texture keeps) are gamma; UNKNOWN when there is none (an sRGB format never touches W, as the
+// order the host texture keeps) are gamma, where there is one (an sRGB format never touches W, as the
 // Xenos's GGGU). The sRGB curve stands in for the Xenos's piecewise-linear gamma.
-plume::RenderFormat GammaFormat(const TextureFetch &fetch, plume::RenderFormat host) {
+// ME1-NX (2026-12-30): one component too. Mass Effect sets the sign on every texture whose SRGB is on, whatever its format
+// (sub_826F1CB8), its greyscale ones (PF_G8, Fmt8) included: the masks of the effects and the specular powers, 147 of
+// them in the first mission alone. Read as they are, the dark end of a glow's texture came out 13 times too bright, and
+// the square it is drawn on could be seen.
+void ApplyGamma(const TextureFetch &fetch, TextureFormatInfo &info) {
   static const bool on = REXCVAR_GET(me2_renut_texture_gamma);
   if (!on)
-    return plume::RenderFormat::UNKNOWN;
+    return;
   for (u32 c = 0; c < 3; ++c) {
     if (fetch.Sign(c) != TextureSign::Gamma)
-      return plume::RenderFormat::UNKNOWN;
+      return;
   }
-  switch (host) {
+  switch (info.host) {
   case plume::RenderFormat::R8G8B8A8_UNORM:
-    return plume::RenderFormat::R8G8B8A8_UNORM_SRGB;
+    info.host = plume::RenderFormat::R8G8B8A8_UNORM_SRGB;
+    break;
   case plume::RenderFormat::BC1_UNORM:
-    return plume::RenderFormat::BC1_UNORM_SRGB;
+    info.host = plume::RenderFormat::BC1_UNORM_SRGB;
+    break;
   case plume::RenderFormat::BC2_UNORM:
-    return plume::RenderFormat::BC2_UNORM_SRGB;
+    info.host = plume::RenderFormat::BC2_UNORM_SRGB;
+    break;
   case plume::RenderFormat::BC3_UNORM:
-    return plume::RenderFormat::BC3_UNORM_SRGB;
+    info.host = plume::RenderFormat::BC3_UNORM_SRGB;
+    break;
+  case plume::RenderFormat::R8_UNORM:
+    if (info.conversion == TexelConversion::Copy) {
+      info.host = plume::RenderFormat::R16_UNORM;
+      info.conversion = TexelConversion::Gamma8;
+      info.host_block_bytes = 2;
+    }
+    break;
   default:
-    return plume::RenderFormat::UNKNOWN;
+    break;
   }
 }
 
@@ -756,9 +771,7 @@ bool Create(HostTexture &t, const TextureFetch &fetch, bool render_target,
   t.guest_format = fetch.Format();
   t.info = GetTextureFormatInfo(fetch.Format(), AllSigned(fetch));
   if (!render_target) {
-    const plume::RenderFormat gamma = GammaFormat(fetch, t.info.host);
-    if (gamma != plume::RenderFormat::UNKNOWN)
-      t.info.host = gamma;
+    ApplyGamma(fetch, t.info);
   }
   t.width = width;
   t.height = height;

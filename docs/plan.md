@@ -51,6 +51,10 @@ only; it writes `me1_hook_map.h`, whose hashes the device creation hook checks a
   header: colour format 3 (7e3) becomes 12, 2 becomes 10, the same pixels blended with more bits. The game switches it on
   its HDR scene within a frame, and the render thread reads the header a little later, so either can be found there:
   `ColorInfoFormat` (`render/format.h`) makes them one.
+- **Greyscale textures have a gamma curve too**: the game sets the Xenos gamma sign on every texture whose `SRGB` is on
+  (`sub_826F1CB8`), and `PF_G8` ones (`Fmt8`) are such: the masks of the effects, the specular powers. No host has a
+  one-component sRGB format, so they are converted to R16 (`TexelConversion::Gamma8`, `ApplyGamma` in
+  `render/textures.cpp`). Read as they are, their dark borders were 13 times too bright: red squares around a glow.
 - **What a target can hold**: the HDR scene's 7e3 format keeps 0 to 31.875 and an alpha of 0 to 1, and the Xenos brings
   a pixel shader's colour into that range before it blends. The host target is 16-bit float, so the pixel shaders do it
   themselves as their last step (`rtclamp` in `tools/deko3d_glsl_opt.py`, `OutputBounds` in `render/draw.cpp`): without it
@@ -99,6 +103,20 @@ What it found is native now (`app/me1_src/me1_native_cpu.cpp`; times on the cons
   (`me1_native_glyph_packer`).
 - The next object of a class (`sub_82210970`), 30 ms when a script asks, and the number of a name (`sub_82389648`), 27 ms in
   one frame of a dialogue (`me1_native_lookups`).
+
+Busy fights (run 14, and the user at 1785 MHz: gone there) had stretches of up to a second at 18 to 25 fps: the game's
+thread with ~48 ms of work a frame, the GPU not late, most of them beginning at a collection and with the SD card busy. What
+is done about it:
+
+- Where a frame of that thread goes is measured (`app/me1_src/me1_tick.h`, `.cpp`): `[tick]` lines in a test build
+  (`LOG=1 bash tools/mac/build_switch.sh`), the longest frame of each second and the average of every 10 s.
+- Loading in play (`UObject::ProcessAsyncLoading`, `sub_8231BAD0`) has fixed times in the game: 5 ms a frame, 3 more while a
+  map is prepared, 20 more when that is urgent. It gets what the rest of the frame leaves, at least 3 ms
+  (`me1_loading_budget`).
+- The deletion after a collection (`sub_823029B8`) stops after 2 ms, but the game looks at the clock only every 100 places:
+  now after every object, and with 1 ms when the frame is full.
+- A profile-guided build (`tools/mac/pgo_merge.sh` has the steps), the greatest gain on the CPU in DAO: a third less for its
+  game thread.
 
 Threads on the console: its C library has no detach (`std::thread::detach()` throws and ends the game: run 13's first build,
 at the first collection; `build_switch.sh` refuses it now, `StartLongLivedThread` is the way), and its system never takes a

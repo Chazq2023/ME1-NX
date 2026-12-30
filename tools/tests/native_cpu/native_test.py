@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The game's own PowerPC code against the native versions (app/me1_src/me1_native_cpu.cpp), on random data.
 
-  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 15] [--only gc|packer|objects|names]
+  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 15] [--only gc|purge|packer|objects|names]
 
 The game's code comes from the user's own copy (out/default_image.bin, made by the codegen) and runs in ppcrun.py. The
 same start is laid out in two copies of the console's memory; in one the game's function runs, in the other the hook,
@@ -53,7 +53,7 @@ class Mem:
 ONE, TWO = Mem(), Mem()
 
 
-def compare(lib, address, args, stubs, what, limit=3_000_000, outside=(), tidy=lambda m: None):
+def compare(lib, address, args, stubs, what, limit=3_000_000, outside=(), tidy=lambda m: None, again=lambda m: False):
     """Runs the function both ways on ONE and TWO (laid out the same) and compares them."""
     regs = [0] * 32; regs[1] = STACK; regs[13] = 0x70020000
     for i, v in enumerate(args): regs[3 + i] = v
@@ -72,6 +72,9 @@ def compare(lib, address, args, stubs, what, limit=3_000_000, outside=(), tidy=l
         except BaseException as e: failed.append(e)
     cb = GAME(game); lib.set_game(cb)
     assert lib.native(address, TWO.address, ctypes.byref(ctx))
+    while not failed and again(TWO):
+        for i, v in enumerate(args): getattr(ctx, 'r%d' % (3 + i)).u64 = v
+        assert ctx.r1.u64 == STACK, 'stack pointer'; lib.native(address, TWO.address, ctypes.byref(ctx))
     if failed: raise failed[0]
     assert ctx.r1.u64 == STACK, 'stack pointer'
     assert ONE.calls == TWO.calls, (what, 'calls', ONE.calls[:9], TWO.calls[:9])
@@ -196,6 +199,42 @@ def gc_case(rnd, lib):
     return n, sum(ONE.load(o + 8, 8) >> 33 & 1 for o in every), sum(c[0] == 'destroy' for c in ONE.calls), lib.gc_threads() > 1
 
 
+def purge_case(rnd, lib):
+    """The deletion after a collection. With a limit the clock of the game's code stands still, so it does everything in
+    one call; the native code, whose stand-ins for the objects' own functions take their time, in as many as it needs."""
+    READY, FINISH, DELETE = HOST, HOST + 16, HOST + 32
+    random.seed(rnd.random()); slow = random.random() < 0.3
+    def layout(m):
+        r = random; w = m.w; v = m.alloc(64); w(v + 44, READY); w(v + 48, FINISH); w(v + 8, DELETE)
+        n = r.choice((0, 1, 12, 12)) if slow else r.choice((r.randint(0, 40), 700)); share = r.choice((0.05, 0.5, 1))
+        objs = [m.alloc(32) for _ in range(n)]; ls = objs + [0] * r.choice((0, 3, 200)); r.shuffle(ls); glist = m.alloc(4 * len(ls) + 64, 4)
+        for i, o in enumerate(ls):
+            w(glist + 4 * i, o)
+            if o:
+                f = r.getrandbits(64) & ~(1 << 33 | 1 << 16) | (r.random() < share) << 33 | (r.random() < 0.1) << 16
+                w(o, v); w(o + 4, i if r.random() < 0.9 else 0xFFFFFFFF); m.store(o + 8, 8, f); w(o + 16, r.choice((0, 0, 0, 1, 3))); w(o + 20, i)
+        first = r.randint(0, min(3, len(ls))); half = r.random() < 0.3
+        for a, x in ((0x82EC12E0, glist), (0x82EC12E4, len(ls)), (0x82EAE9E8, first), (0x82EAE9E0, r.random() < 0.9), (0x82EAE9DC, half),
+                     (0x82EAE9E4, r.randint(0, len(ls)) if half else first), (0x82EAC8C8, r.choice((0, 1))), (0x82EAE950, 5), (0x82EAE954, 7),
+                     (0x82EC52B4, r.randint(0, 99)), (0x82EAA09C, r.choice((0, 1))), (0x82EAC8E4, 0), (0x82EAE9D8, half)): w(a, int(x))
+        return len(ls), slow or r.random() < 0.5
+    n, timed = both(layout)
+    note = lambda m, name, o: m.calls.append((name, o, m.r(0x82EAA088), m.r(0x82EAA09C), m.r(0x82EAC8E4), m.r(o + 12)))
+    def rest(m):
+        if slow and m is TWO: time.sleep(0.0007)
+    def ready(g, f, m):
+        o = u32(g[3]); note(m, 'ready', o); left = m.r(o + 16); g[3] = int(left == 0); rest(m)
+        if left: m.w(o + 16, left - 1)
+    def finish(g, f, m): note(m, 'finish', u32(g[3])); rest(m)
+    def delete(g, f, m):   # as ~UObject: its place in the list is empty afterwards
+        o = u32(g[3]); assert g[4] == 1; note(m, 'delete', o); m.w(m.r(0x82EC12E0) + 4 * m.r(o + 20), 0); rest(m)
+    calls = [0]
+    def going(m): more = m.r(0x82EAE9E0) != 0; calls[0] += more; return more
+    compare(lib, 0x823029B8, (int(timed),), {READY: ready, FINISH: finish, DELETE: delete, 0x828113C0: lambda g, f, m: m.store(u32(g[3]), 8, 0)},
+            'deletion', again=going)
+    return n, sum(c[0] == 'delete' for c in ONE.calls), calls[0]
+
+
 def pack_case(rnd, lib):
     P, RECTS, ANCH, VT, TEX, OUT = HEAP + 0x100, HEAP + 0x10000, HEAP + 0x80000, HEAP + 0x200, HEAP + 0x300, HEAP + 0x400
     tw, th = rnd.choice(((64, 64), (64, 64), (70, 100), (128, 64), (200, 130)))
@@ -290,6 +329,7 @@ def main():
                         os.path.join(HERE, 'native_test.cpp')], check=True)
         lib = ctypes.CDLL(so); lib.native.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
         for name, case, say in (('gc', gc_case, '{} objects, {} unreachable, {} destroyed; {} passes with helpers'),
+                                ('purge', purge_case, '{} places, {} deleted; {} times gone on with in the next frame'),
                                 ('packer', pack_case, '{} rectangles placed, {} times no room'),
                                 ('objects', objects_case, '{} objects, {} found'), ('names', names_case, '{} lookups, {} names')):
             if A.only not in ('', name): continue

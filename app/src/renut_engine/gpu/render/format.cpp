@@ -7,7 +7,9 @@
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // banjo-nx (2026-10-19): Depth24On
 #include "renut_engine/gpu/log.h"
 
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 namespace renut::gpu {
@@ -326,6 +328,19 @@ void ConvertTexels(TexelConversion conversion, const uint8_t *src, uint8_t *dst,
       std::memcpy(dst, &depth, 4);
     }
     break;
+  case TexelConversion::Gamma8: {
+    static const std::array<uint16_t, 256> linear = [] {
+      std::array<uint16_t, 256> t{};
+      for (int i = 0; i < 256; ++i) {
+        const double v = i / 255.0;
+        t[i] = uint16_t(std::lround((v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4)) * 65535.0));
+      }
+      return t;
+    }();
+    for (uint32_t i = 0; i < count; ++i, dst += 2)
+      std::memcpy(dst, &linear[src[i]], 2);
+    break;
+  }
   case TexelConversion::CTX1:
   case TexelConversion::Unsupported:
     break;

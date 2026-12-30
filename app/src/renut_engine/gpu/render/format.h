@@ -178,6 +178,7 @@ enum class TexelConversion : u8 {
   R10G11B11,     // Fmt10_11_11: R 10, G 11, B 11 bits, UNORM, to RGBA16 UNORM
   Depth24,       // Fmt24_8 / Fmt24_8_Float: depth in the high 24 bits, to R32_FLOAT
   CTX1,          // 4x4 blocks of two-component (normal map) data, decoded to R8G8
+  Gamma8,        // Fmt8 with the gamma sign: through the sRGB curve to R16 UNORM (no one-component sRGB host format)
 };
 
 struct TextureFormatInfo {

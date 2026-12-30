@@ -43,6 +43,7 @@ extern "C" int native(uint32_t address, uint8_t* base, PPCContext* ctx) {
   switch (address) {
     case 0x82B5FE38: sub_82B5FE38(*ctx, base); return 1;
     case 0x82302CF0: sub_82302CF0(*ctx, base); return 1;
+    case 0x823029B8: sub_823029B8(*ctx, base); return 1;
     case 0x82210970: sub_82210970(*ctx, base); return 1;
     case 0x82389648: sub_82389648(*ctx, base); return 1;
   }
