@@ -5640,7 +5640,9 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   // bound it, or else as its own vfetches describe (bundle meshes).
   const VertexDeclarationRecord *declaration = nullptr;
   const u32 *shader_strides = nullptr;  // see GetStreamSource
-  if (declaration_va) {
+  if (IsFvfDeclaration(declaration_va)) {
+    declaration = FindFvfDeclarationLocked(device_state);  // ME1-NX: D3DDevice_SetFVF's, inside the device
+  } else if (declaration_va) {
     if (declaration_va != g_last_declaration_va) {
       g_last_declaration =
           FindRecord<VertexDeclarationRecord>(declaration_va, RecordKind::VertexDeclaration);
@@ -5697,6 +5699,16 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
                 words ? u32(words[1]) : 0);
     }
     return false;
+  }
+  // ME1-NX (2026-12-30): a draw with a shader the table does not have draws nothing: say which, once each.
+  if (!vs->entry || (ps && !ps->entry)) {
+    static std::vector<uint64_t> seen;
+    const uint64_t missing = !vs->entry ? vs->hash : ps->hash;
+    if (seen.size() < 200 && std::find(seen.begin(), seen.end(), missing) == seen.end()) {
+      seen.push_back(missing);
+      RGPU_WARN("[me1-missing] draws with {} {:016X} are not drawn (not in the shader table; vs {:016X}, ps {:016X})",
+                !vs->entry ? "vertex shader" : "pixel shader", missing, vs->hash, ps ? ps->hash : 0);
+    }
   }
   // Earlier memexport results reach guest memory before this draw reads them
   // (WaitForExportsLocked may submit the list: before anything is recorded).
@@ -7391,6 +7403,23 @@ void ClearStateLocked(const u8 *device_state, u32 flags, const ClearRect *rect,
   // me2-nx-deko (2026-10-28, GPU profile): clears had no kind and went to whatever was marked before (often "resolves").
   static const uint32_t kProfileLabel = gpu_profile::Label("clears");
   gpu_profile::Mark(s, kProfileLabel);
+  {
+    // ME1-NX (2026-12-30, run 1: a white screen): the first clears of each kind (target, flags and colour).
+    static std::vector<uint64_t> seen;
+    uint64_t kind = 0xCBF29CE484222325ull;
+    u32 words[4];
+    std::memcpy(words, color, sizeof(words));
+    for (const u64 v : {u64(flags), u64(targets.color_count), u64(targets.width) << 32 | targets.height, u64(words[0]),
+                        u64(words[1]), u64(words[2]), u64(words[3])})
+      kind = (kind ^ v) * 0x100000001B3ull;
+    if (seen.size() < 24 && std::find(seen.begin(), seen.end(), kind) == seen.end()) {
+      seen.push_back(kind);
+      RGPU_INFO("[me1-clear] flags {:X}, {} colour targets (format {}), depth {}, {}x{}, rect {},{}-{},{}: {} {} {} {}, z {}",
+                flags, targets.color_count, targets.color_count ? int(targets.colors[0]->format) : 0,
+                targets.depth ? 1 : 0, targets.width, targets.height, clear_rect.left, clear_rect.top, clear_rect.right,
+                clear_rect.bottom, color[0], color[1], color[2], color[3], depth);
+    }
+  }
   ClearTargets(targets, flags, clear_rect, color, depth, stencil, kProfileLabel);
 }
 

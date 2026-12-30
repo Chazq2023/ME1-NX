@@ -46,6 +46,7 @@
 #include <rex/types.h>
 
 #include "renut_engine/perf/frame_stats.h"
+#include "renut_engine/gpu/guest/resources.h"  // ME1-NX: SetFvfDeclarationAddress
 #include "renut_engine/gpu/guest/callbacks.h"
 #include "renut_engine/gpu/guest/command_buffers.h"
 #include "renut_engine/gpu/d3d/d3d.h"
@@ -1510,6 +1511,7 @@ void Me1CreateDevice(PPCContext &ctx, uint8_t *base) {
   d.SetQ(kDeviceOffsetGlobalQword, u64(*GuestPtr<be_u64>(kMe1GlobalQword)));
   WriteU32(bytes, kMe1DeviceCreator, GuestGetCurrentThreadId());
   WriteU32(bytes, kMe1DeviceCreator + 4, 0);
+  SetFvfDeclarationAddress(device_va + d3d::kDeviceOffsetFvfDeclaration);
   WriteU32(bytes, kDeviceOffsetSideBuffer, side_buffer);
   RtlInitializeCriticalSection(device_va + kDeviceOffsetCriticalSection0);
   RtlInitializeCriticalSection(device_va + kDeviceOffsetCriticalSection1);

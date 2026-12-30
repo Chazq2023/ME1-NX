@@ -290,6 +290,10 @@ constexpr u32 kDeviceOffsetBehaviorFlags = 21912;     // Direct3D_CreateDevice a
 // Bound objects the Set* calls store in the CDevice-private area (guest VAs).
 // sa2-nx: SA2's "is the resource bound" test (sub_82549250) reads every one of
 // these but the strides (sub_82564F78, BeginVertices). N&B's in brackets.
+// ME1-NX (2026-12-30): the declaration D3DDevice_SetFVF (sub_82219BC0) makes from a vertex format, inside the device: a
+// D3DVertexDeclaration (its elements at +52, up to the vertex format's own word at 12152).
+constexpr u32 kDeviceOffsetFvfDeclaration = 11912;
+constexpr u32 kDeviceOffsetFvf = 12152;
 constexpr u32 kDeviceOffsetVertexDeclaration = 11540;  // SetVertexDeclaration [0x2E2C]
 constexpr u32 kDeviceOffsetIndexBuffer = 12156;        // SetIndices [0x3094]
 constexpr u32 kDeviceOffsetRenderTargets = 12160;      // SetRenderTarget, [4] [0x3098]

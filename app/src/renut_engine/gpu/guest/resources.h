@@ -80,6 +80,13 @@ void ReleaseGuestShaderLocked(u32 shader_va);
 const VertexDeclarationRecord *FindGuestDeclarationLocked(u32 declaration_va);
 void ReleaseGuestDeclarationLocked(u32 declaration_va);
 
+// ME1-NX (2026-12-30): the declaration D3DDevice_SetFVF builds inside the device (d3d::kDeviceOffsetFvfDeclaration),
+// always at the same address with other elements each time, so it is found by its elements in the draw's own copy of the
+// device. SetFvfDeclarationAddress: its address, given once when the device is made. Render thread.
+void SetFvfDeclarationAddress(u32 declaration_va);
+bool IsFvfDeclaration(u32 declaration_va);
+const VertexDeclarationRecord *FindFvfDeclarationLocked(const u8 *device_state);
+
 // Fills a declaration's host input layout and layout hash from its elements.
 void BuildDeclarationLayout(VertexDeclarationRecord &declaration);
 

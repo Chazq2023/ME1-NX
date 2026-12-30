@@ -12,6 +12,7 @@
  * guest objects; the host side is kept per object address, keyed by the same
  * container hash.
  */
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <unordered_map>
@@ -145,6 +146,53 @@ std::unordered_map<u32, std::unique_ptr<VertexDeclarationRecord>> g_guest_declar
 const VertexDeclarationRecord *FindGuestDeclarationLocked(u32 declaration_va) {
   auto it = g_guest_declarations.find(declaration_va);
   return it != g_guest_declarations.end() ? it->second.get() : nullptr;
+}
+
+// ME1-NX (2026-12-30, run 1: "Draw dropped: vertex declaration 4004DE88", every movie frame): see resources.h.
+namespace {
+std::atomic<u32> g_fvf_declaration_va{0};
+constexpr u32 kFvfElementBytes = d3d::kDeviceOffsetFvf - d3d::kDeviceOffsetFvfDeclaration - 52;
+constexpr u32 kFvfElements = kFvfElementBytes / u32(sizeof(GuestVertexElement));
+struct FvfDeclaration {
+  u8 bytes[kFvfElements * sizeof(GuestVertexElement)];  // the elements up to the end mark, zeros after it
+  std::unique_ptr<VertexDeclarationRecord> record;
+};
+std::vector<FvfDeclaration> g_fvf_declarations;  // a handful: one per vertex format the game uses
+}  // namespace
+
+void SetFvfDeclarationAddress(u32 declaration_va) {
+  g_fvf_declaration_va.store(declaration_va, std::memory_order_relaxed);
+}
+
+bool IsFvfDeclaration(u32 declaration_va) {
+  return declaration_va && declaration_va == g_fvf_declaration_va.load(std::memory_order_relaxed);
+}
+
+const VertexDeclarationRecord *FindFvfDeclarationLocked(const u8 *device_state) {
+  const auto *elements =
+      reinterpret_cast<const GuestVertexElement *>(device_state + d3d::kDeviceOffsetFvfDeclaration + 52);
+  u32 count = 0;
+  while (count < kFvfElements && u32(elements[count].Stream) != 0xFF && u32(elements[count].Type) != kDeclTypeUnused)
+    ++count;
+  if (!count)
+    return nullptr;
+  u8 bytes[sizeof(FvfDeclaration::bytes)] = {};
+  std::memcpy(bytes, elements, count * sizeof(GuestVertexElement));
+  for (const FvfDeclaration &d : g_fvf_declarations)
+    if (std::memcmp(d.bytes, bytes, sizeof(bytes)) == 0)
+      return d.record.get();
+  FvfDeclaration made;
+  std::memcpy(made.bytes, bytes, sizeof(bytes));
+  made.record = std::make_unique<VertexDeclarationRecord>();
+  made.record->x360.resource.Common = u32(d3d::ResourceType::VertexDeclaration);
+  made.record->self_va = g_fvf_declaration_va.load(std::memory_order_relaxed);
+  made.record->elements.assign(elements, elements + count);
+  BuildDeclarationLayout(*made.record);
+  const auto *fvf = reinterpret_cast<const be_u32 *>(device_state + d3d::kDeviceOffsetFvf);
+  RGPU_INFO("[me1-fvf] vertex format {:08X}: {} elements, used mask {:X}", u32(*fvf), count,
+            made.record->layout.used_mask);
+  g_fvf_declarations.push_back(std::move(made));
+  return g_fvf_declarations.back().record.get();
 }
 
 void ReleaseGuestDeclarationLocked(u32 declaration_va) {
