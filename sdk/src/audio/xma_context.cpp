@@ -1080,9 +1080,8 @@ void XmaContext::UpdateLoopStatus(XMA_CONTEXT_DATA* data) {
   }
 
   const uint32_t loop_start = std::max(kBitsPerPacketHeader, data->loop_start);
-  const uint32_t loop_end = std::max(kBitsPerPacketHeader, data->loop_end);
 
-  if (data->input_buffer_read_offset != loop_end) {
+  if (data->loop_end < kBitsPerPacketHeader || data->input_buffer_read_offset != data->loop_end) {
     return;
   }
 
@@ -1492,9 +1491,11 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
   // Loop-end frame: decode it here (output limited to loop_subframe_end),
   // jump to loop_start afterwards in the next-offset step.
   bool is_loop_end_frame = false;
-  if (data->loop_count > 0) {
-    const uint32_t loop_end = std::max(kBitsPerPacketHeader, data->loop_end);
-    is_loop_end_frame = (data->input_buffer_read_offset == loop_end);
+  // ME1-NX (2026-12-30): a loop end before the first possible frame (offset 32) is no loop end. Mass Effect plays its
+  // streamed music with loop count 255 and both loop offsets 0, two buffers in turn; taking 0 for 32 made the first
+  // frame its own loop: the constant tone of runs 6-10 in place of the music.
+  if (data->loop_count > 0 && data->loop_end >= kBitsPerPacketHeader) {
+    is_loop_end_frame = (data->input_buffer_read_offset == data->loop_end);
   }
 
   if (!data->output_buffer_block_count) {

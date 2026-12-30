@@ -122,7 +122,7 @@ constexpr u64 kStartDelayNs = 8000000000ULL;
 constexpr size_t kMaxSamples = 1 << 15;
 // me2-nx-deko (2026-11-01): 24 (was 10): UE3's render thread draws ~20 frames below its loop; with 10 the subsystem a
 // draw belongs to (Umbra, the light passes, the base pass) was cut off.
-constexpr size_t kFrames = 24;
+constexpr size_t kFrames = 48;  // ME1-NX (2026-12-30): was 24; Unreal's script calls nest deeper
 // 0-32 renderer/audio counters (see RexSwitchPerfAdd); 40-55 host-runtime overhead (include/rex/sys_counters.h).
 constexpr unsigned kCounterCount = 64;
 // In <NRO folder>/logs/rex/ (switch_crash_hooks.c computes it at startup).
@@ -440,7 +440,7 @@ void ApplyExclusiveCore(FILE* f, const std::vector<size_t>& order) {
 }
 
 // me2-nx-deko (2026-11-01): every sample of the focused threads (switch_profile_stacks_top) over the whole session, by
-// full stack (pc + 24 frames), counted by the report window's frame rate (game fps < 28, 28-32, 32+), written to
+// full stack (pc + kFrames), counted by the report window's frame rate (game fps < 28, 28-32, 32+), written to
 // <log dir>/rex_stacks.log every 60 s (whole file): one line per stack, "n0 n1 n2 thread pc frame0 frame1 ...", image
 // offsets in hex, innermost first. Turned into an exact call tree offline (inclusive cost of every function).
 struct StackAgg {
@@ -453,7 +453,7 @@ std::unordered_map<u64, StackAgg> g_stack_agg;
 double g_window_fps = 0.0;
 u64 g_stack_agg_dropped = 0;
 u64 g_stack_agg_written = 0;
-constexpr size_t kStackAggMax = 80000;
+constexpr size_t kStackAggMax = 30000;  // ME1-NX (2026-12-30): was 80000; the file is written whole each time
 
 void StackAggAdd(const std::vector<Sample>& samples, double fps, u64 now_ticks, u64 tick_freq) {
   const int band = fps < 28.0 ? 0 : (fps < 32.0 ? 1 : 2);
@@ -497,6 +497,51 @@ void StackAggAdd(const std::vector<Sample>& samples, double fps, u64 now_ticks, 
     for (size_t j = 0; j < kFrames && a.frames[j]; ++j)
       std::fprintf(f, " %" PRIx64, InText(a.frames[j]) ? a.frames[j] - g_base : a.frames[j]);
     std::fputc('\n', f);
+  }
+  std::fclose(f);
+}
+
+/*
+ * ME1-NX (2026-12-30): every sample taken inside a long frame, one line each in the order taken, so that each stutter
+ * can be read apart (the sections "during the ..." of the report add all of an interval's together, and stacks this
+ * deep are seldom the same twice). <log dir>/rex_hitches.log: "hitch <n> <ms>", then "t <thread>" and "<ms into the
+ * hitch> <pc> <return addresses, innermost first>", image offsets. tools/hitch_report.py names the functions. At most
+ * kHitchFileBytes a session.
+ */
+constexpr u64 kHitchFileBytes = 12ull << 20;
+u64 g_hitch_bytes = 0;
+u32 g_hitch_number = 0;
+
+void HitchSamples(const std::vector<Sample>& samples, u64 tick_freq) {
+  const u32 n = std::min<u32>(g_num_hitches.load(), kMaxHitches);
+  if (!n || samples.empty() || g_hitch_bytes >= kHitchFileBytes) return;
+  const std::string path = std::string(RexSwitchLogDir()) + "rex_hitches.log";
+  FILE* f = std::fopen(path.c_str(), g_hitch_number ? "a" : "w");
+  if (!f) return;
+  std::vector<const Sample*> order;
+  for (u32 w = 0; w < n; ++w) {
+    const WindowHitch& h = g_hitches[w];
+    order.clear();
+    for (const Sample& s : samples)
+      if (s.tick >= h.start && s.tick <= h.end) order.push_back(&s);
+    std::sort(order.begin(), order.end(), [](const Sample* a, const Sample* b) {
+      return a->slot != b->slot ? a->slot < b->slot : a->tick < b->tick;
+    });
+    int written = std::fprintf(f, "hitch %u %.1f\n", g_hitch_number++,
+                               double(h.end - h.start) * 1000.0 / double(tick_freq));
+    unsigned slot = ~0u;
+    for (const Sample* s : order) {
+      if (s->slot != slot) {
+        slot = s->slot;
+        written += std::fprintf(f, "t %s\n", g_slots[slot].name[0] ? g_slots[slot].name : "?");
+      }
+      const auto offset = [](u64 a) { return InText(a) ? a - g_base : a; };
+      written += std::fprintf(f, "%.1f %" PRIx64, double(s->tick - h.start) * 1000.0 / double(tick_freq), offset(s->pc));
+      for (size_t j = 0; j < kFrames && s->frames[j]; ++j) written += std::fprintf(f, " %" PRIx64, offset(s->frames[j]));
+      std::fputc('\n', f);
+      ++written;
+    }
+    g_hitch_bytes += u64(std::max(written, 0));
   }
   std::fclose(f);
 }
@@ -828,6 +873,7 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
       }
     }
   };
+  HitchSamples(samples, tick_freq);
   during(g_hitches, g_num_hitches, "hitches");
   during(g_gcs, g_num_gcs, "garbage collections");
 
