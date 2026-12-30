@@ -1,0 +1,73 @@
+# ME1-NX plan
+
+*Mass Effect* (Xbox 360), statically recompiled for the Nintendo Switch, following the route of DAO-NX and DAO2-NX
+(*Dragon Age: Origins* and *II*): ReXGlue codegen for the CPU, Renut (a Direct3D-level renderer) on deko3d for the GPU,
+the SDK's Xbox 360 runtime for the rest.
+
+## The game (2026-12-30, read from the disc's files)
+
+| | |
+| :--- | :--- |
+| `default.xex` | title `4D5307E8`, media `38575660`, version 0.0.0.21, 5.6 MB; no title update is used |
+| Image | base `0x82000000`, 16,515,072 bytes, entry `0x828121D0` |
+| XDK | **2.0.4802**, Direct3D linked as `D3D9LTCG` (DAO: 8276, DA2: 11775) |
+| Engine | **Unreal Engine 3** with BioWare's additions: 2,194 `.xxx` packages, LZO compressed |
+| Audio | **ISACT** (604 `.isb` banks) |
+| Video | **Bink** (53 files): decoded on the CPU by the game's own linked code |
+| Physics | PhysX |
+| Shaders | 403,801 compiled Xenos shaders in the packages' `ShaderCache` objects, **30,135 different** (227 vertex, 29,908 pixel); 30,830 with the two DLC's. DA2 had 737 |
+| DLC | Bring Down the Sky (`PIRS`, 266 MB) and Pinnacle Station (`LIVE`, 258 MB), STFS type 2 |
+
+## Targets
+
+Locked 30 fps: handheld 540p -> 720p with FSR, docked 720p -> 1080p with FSR, with very small overclocks. The starting
+point is the profile of the sister ports (`config/sys-clk/config.ini`): CPU 1224 / GPU 460 / RAM 1600 MHz handheld, CPU
+1785 / GPU 768 / RAM 1600 MHz docked. DLC support and the options menu on L+R+Minus with the same options.
+
+## Phases
+
+1. **Base and codegen**: DAO2-NX's tree, ME1's manifest, overrides and options; the generator runs clean. Done.
+2. **Direct3D map** for XDK 4802 (`tools/me1_d3d_map.py`), the device layout and the hooks. Written; not compiled yet.
+3. **Milestone 1**: an NRO that builds, boots and logs.
+4. **Shaders**: `tools/mac/build_shaders.sh` over all 30,830 (disc and DLC: `tools/me1_extract_shaders.py --dlc`).
+5. **Playable**: rendering faults, saves, sound, movies, the DLC, the options menu.
+6. **Performance** to the targets, then the release (source, forwarder and clock profile only).
+
+## Direct3D
+
+`tools/me1_d3d_map.py` holds the functions and the two state tables, each pinned by patterns that match one function
+only; it writes `me1_hook_map.h`, whose hashes the device creation hook checks at start-up.
+
+- Device creation is a function of the engine's with the Direct3D code inlined (`sub_82234D98`: the device is static
+  memory, given in `r3`), so its hook does what the original does without the GPU.
+- The link-time optimisation folded and inlined many small functions: the state setters stay the game's own code and the
+  renderer reads the device fields they write.
+- **Predicated tiling** (`BeginTiling` `sub_827585F0`, `EndTiling` `sub_82758B88`): the engine draws its scene with 2x
+  MSAA in two tiles, 1280x512 and 1280x208. As in DAO, the renderer draws it once, whole and single-sample.
+- The engine asks for presentation interval 2: its own 30 fps lock.
+- Occlusion queries: Unreal's reader (`sub_826E7C98`) loops up to 100,000 times until the answer is there, then divides
+  the count by the samples a pixel.
+
+## Threads
+
+The XEX's main thread starts the game thread, names it "Main Thread" and then only sleeps. "RenderingThread" makes the
+Direct3D calls, "AsyncIOSystem" reads the files.
+
+## Shaders
+
+Unreal Engine 3 compiles a pixel shader for each material with each kind of light and vertex format, and every package
+carries the ones it needs. So nothing is prepared at the start (`me1_startup_prewarm` off: it would take minutes and some
+400 MB); the code of the usual variants of all of them is in the DKSH cache beside the NRO and is read when a shader is
+first needed. The variants: `every_shader_pipelines` in `tools/deko3d_variant_cache.py`. When the game makes a pixel shader (at
+a level's load), a worker reads its generic variants ahead (`me1_shader_preload`), so the first draw does not wait for the
+SD card.
+
+## Codegen notes
+
+- 921 functions in `app/me1_overrides.toml`, each reached only through a pointer or a table, with its evidence.
+- Register audits (`tools/read_before_write.py`, `tools/non_argument_audit.py`): what is left is explained in
+  `app/me1_codegen_flavor.toml` (the stack probe and two C++ exception dispatchers keep a register in the context). On the
+  final code: 23 hand-over reports, all calls of `sub_826710B0` and `sub_827F6558`, whose jump tables are read past their
+  end; the extra cases never run.
+- `setjmp` (`sub_82ACA670`) and `longjmp` (`sub_82ACA550`) are the host's. The seven callers of `setjmp` keep their
+  registers in the context, so `longjmp` brings them back.

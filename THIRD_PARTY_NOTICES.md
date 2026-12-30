@@ -7,13 +7,6 @@ written for ME1-NX is copyright (c) 2026 the ME1-NX contributors and is under th
 for DAO2-NX below. The notices of the projects it is built on follow, unchanged; some name files that are not in this
 repository.
 
-What is known about this game's program comes in large part from two earlier Switch ports of the same edition:
-
-| Project | Used for | License |
-|---|---|---|
-| [masseffect-nx](https://github.com/nebadasSwifty/masseffect-nx) by NebadasSwifty | Function entries the generator misses (`app/me1_overrides.toml`), code generator settings, addresses of engine and Direct3D functions, the UE3 package reader, DLC notes | GPL-3.0; BSD-3-Clause for its SDK parts; MIT for its shader parts |
-| [Mass Effect Cinnamon](https://github.com/jvankooo/masseffect-cinnamon) by jvankooo | Engine settings and draw reductions measured for 30 fps | GPL-3.0; BSD-3-Clause for its SDK parts |
-
 ## DAO2-NX
 
 DAO2-NX (Dragon Age II, Xbox 360 -> Switch) is a port of DAO-NX (Dragon Age: Origins), retargeted to Dragon Age II. New
