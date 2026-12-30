@@ -25,9 +25,11 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace me1 {
@@ -55,13 +57,27 @@ constexpr uint32_t kGcFlagLostByte = 11, kGcFlagLost = 0x02;         // 1 << 33:
 constexpr uint32_t kGcFlagRootByte = 14, kGcFlagRoot = 0x40;         // 1 << 14: root set
 constexpr uint32_t kGcFlagTokensByte = 14, kGcFlagTokens = 0x10;     // 1 << 12: the class's token stream is built
 
-inline void GcPause() {
+// Waiting for another of the pass's threads: looks again at once for some 10 us, then sleeps a little between looks. The
+// sleep is needed, not a courtesy: the console's system never takes a core from a thread for one of a lower priority. One
+// that was interrupted here while it held a lock (the memory allocator's) would never give it back to the thread that
+// everyone here waits for.
+class GcWait {
+ public:
+  void Once() {
+    if (++looks_ < 2000) {
 #if defined(__aarch64__)
-  __asm__ volatile("yield");
+      __asm__ volatile("yield");
 #elif defined(__x86_64__)
-  __asm__ volatile("pause");
+      __asm__ volatile("pause");
 #endif
-}
+    } else {
+      std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
+  }
+
+ private:
+  uint32_t looks_ = 0;
+};
 
 // What the game's thread does for the pass, with the game's own code:
 //   uint32_t ObjectList(), ObjectCount()    GObjObjects as it is now: guest address of the pointers, how many
@@ -78,7 +94,7 @@ class GcPass {
   template <class Wake>
   GcCounts Run(uint8_t* base, const GcGlobals& globals, Host& host, std::vector<uint32_t>& unreachable, Wake&& wake) {
     // A helper of the pass before may still be on its way out.
-    while (inside_.load(std::memory_order_acquire) != 0) GcPause();
+    for (GcWait wait; inside_.load(std::memory_order_acquire) != 0;) wait.Once();
     base_ = base;
     g_ = globals;
     list_ = host.ObjectList();
@@ -97,7 +113,7 @@ class GcPass {
     Worker& me = workers_[0];
     me.Begin(this);
     me.Roots();
-    while (root_done_.load(std::memory_order_acquire) != blocks_) GcPause();
+    for (GcWait wait; root_done_.load(std::memory_order_acquire) != blocks_;) wait.Once();
     // What only the game's code can answer.
     for (const uint32_t obj : later_kill_) me.Root(obj, host.PendingKill(obj) != 0);
     for (const uint32_t cls : later_tokens_) host.BuildTokens(cls);
@@ -114,7 +130,7 @@ class GcPass {
     me.Mark(&host);
     stage_.store(kLast, std::memory_order_release);
     me.Last();
-    while (last_done_.load(std::memory_order_acquire) != blocks_) GcPause();
+    for (GcWait wait; last_done_.load(std::memory_order_acquire) != blocks_;) wait.Once();
     me.End();
     {
       std::lock_guard lock(mutex_);
@@ -148,9 +164,9 @@ class GcPass {
       Worker& me = workers_[index];
       me.Begin(this);
       me.Roots();
-      while (stage_.load(std::memory_order_acquire) == kRoots) GcPause();
+      for (GcWait wait; stage_.load(std::memory_order_acquire) == kRoots;) wait.Once();
       me.Mark(nullptr);
-      while (stage_.load(std::memory_order_acquire) == kMarking) GcPause();
+      for (GcWait wait; stage_.load(std::memory_order_acquire) == kMarking;) wait.Once();
       me.Last();
       me.End();
     }
@@ -598,9 +614,9 @@ class GcPass {
           return false;
         }
         lock.unlock();
-        while (!p->mark_done_.load(std::memory_order_acquire) && !p->pool_size_.load(std::memory_order_acquire) &&
-               !(game_thread && p->own_size_.load(std::memory_order_acquire)))
-          GcPause();
+        for (GcWait wait; !p->mark_done_.load(std::memory_order_acquire) && !p->pool_size_.load(std::memory_order_acquire) &&
+                          !(game_thread && p->own_size_.load(std::memory_order_acquire));)
+          wait.Once();
         lock.lock();
         --p->idle_;
       }

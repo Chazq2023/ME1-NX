@@ -99,6 +99,10 @@ What it found is native now (`app/me1_src/me1_native_cpu.cpp`; times on the cons
 - The next object of a class (`sub_82210970`), 30 ms when a script asks, and the number of a name (`sub_82389648`), 27 ms in
   one frame of a dialogue (`me1_native_lookups`).
 
+Threads on the console: its C library has no detach (`std::thread::detach()` throws and ends the game: run 13's first build,
+at the first collection; `build_switch.sh` refuses it now, `StartLongLivedThread` is the way), and its system never takes a
+core from a thread for one of a lower priority, so nothing may wait for another thread without sleeping in between.
+
 The log has a `[gc]` line a collection and a `[glyphs]` line a font.
 
 `tools/tests/native_cpu`: `native_test.py` runs the game's own code (in an interpreter) and the native file on the same

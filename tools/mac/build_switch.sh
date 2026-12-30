@@ -141,6 +141,11 @@ step_build() {
     { grep -n -m 30 -E "error|undefined reference" "$BUILD-build.log"; tail -20 "$BUILD-build.log"; exit 1; }
   echo "build took $(( $(date +%s) - t0 )) s (JOBS=$JOBS, LTO=$LTO, PGO=${PGO:-none})"
   [ "$PGO" = use ] && cat "$PGO_DIR"/*.gcda | shasum -a 256 | cut -c1-64 > "$BUILD/pgo-profile.sha256"
+  # The console's C library has no thread detach: std::thread::detach() throws there and the game ends (run 13), though it
+  # works on a computer. StartLongLivedThread (banjo_renut_tuning.h) is the way.
+  if /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm "$BUILD/sa2" | grep -q "_ZNSt6thread6detachEv"; then
+    echo "build_switch: error: something calls std::thread::detach(), which ends the game on the console"; exit 1
+  fi
   # Deploy: the NRO for the SD card, and its unstripped ELF kept by the NRO's hash for crash stacks.
   local sha
   sha=$(shasum -a 256 "$BUILD/sa2.nro" | cut -c1-16)

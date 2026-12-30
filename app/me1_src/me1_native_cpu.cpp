@@ -30,6 +30,7 @@
 #include "me1_gc_mark.h"
 #include "me1_object_names.h"
 #include "me1_rect_packer.h"
+#include "renut_engine/gpu/banjo_renut_tuning.h"  // StartLongLivedThread
 
 #if REX_PLATFORM_SWITCH
 #include "me/me_platform_compat.h"  // the priority and core helpers
@@ -234,7 +235,9 @@ class GcHelpers {
   void Wake() {
     if (!started_) {
       started_ = true;
-      for (int i = 1; i <= REXCVAR_GET(me1_native_gc_helpers); ++i) std::thread([this, i] { Loop(i); }).detach();
+      // Not std::thread::detach: the console's C library has none, it throws (run 13 ended there).
+      for (int i = 1; i <= REXCVAR_GET(me1_native_gc_helpers); ++i)
+        banjo::renut_gpu::StartLongLivedThread(&Thread, 256u << 10);
     }
     {
       std::lock_guard lock(mutex_);
@@ -244,6 +247,7 @@ class GcHelpers {
   }
 
  private:
+  static void Thread();
   void Loop(int index) {
 #if REX_PLATFORM_SWITCH
     RexSwitchPerfNameThisThread("gc helper");
@@ -263,11 +267,16 @@ class GcHelpers {
   std::mutex mutex_;
   std::condition_variable wake_;
   uint64_t pass_ = 0;
+  std::atomic<int> threads_{0};
   bool started_ = false;  // the game's thread's
 };
 GcHelpers& Helpers() {
   static GcHelpers* const helpers = new GcHelpers;  // never destroyed: the threads wait on it until the process ends
   return *helpers;
+}
+void GcHelpers::Thread() {
+  GcHelpers& all = Helpers();
+  all.Loop(all.threads_.fetch_add(1, std::memory_order_relaxed) + 1);
 }
 
 }  // namespace
