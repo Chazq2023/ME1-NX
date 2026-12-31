@@ -90,7 +90,7 @@ int main() {
   must(one.Behind(0xA2000000u) == 0.0f, "a debt nobody has");
   must(!one.Waits(*one.Of(0xA1000000u, three)), "back after a while: not a pose");
 
-  // Who may wait: characters, vehicles, placed objects. Not what carries a camera, nor a class whose name only begins so.
+  // Who may wait: characters, vehicles, placed objects, doors; a stage has a rule of its own. Not what carries a camera, nor a class whose name only begins so.
   std::map<uint32_t, uint32_t> words;
   const Fake memory{&words};
   words[0x82EC2608u] = 0x1000;
@@ -108,19 +108,22 @@ int main() {
   };
   type("Object", nullptr), type("Actor", "Object"), type("Pawn", "Actor"), type("BioPawn", "Pawn"), type("Vehicle", "Pawn");
   type("BioArtPlaceable", "Actor"), type("BioInert", "BioArtPlaceable"), type("BioUseable", "BioArtPlaceable");
+  type("BioDoor", "BioArtPlaceable"), type("BioStageCamera", "Actor");
   type("BioStage", "Actor"), type("SkeletalMeshActor", "Actor"), type("CameraActor", "Actor"), type("PawnCamera", "Actor");
   me1::MayWait<Fake> may;
   for (int again = 0; again < 2; ++again)
     for (const auto& [text, at] : classes) {
-      const bool right = text == "Pawn" || text == "BioPawn" || text == "Vehicle" || text == "BioInert";
+      const bool ordinary = text == "Pawn" || text == "BioPawn" || text == "Vehicle" || text == "BioArtPlaceable" ||
+                            text == "BioInert" || text == "BioUseable" || text == "BioDoor";
+      const me1::Waits right = ordinary ? me1::Waits::kOrdinary : text == "BioStage" ? me1::Waits::kStage : me1::Waits::kNever;
       words[0x90000 + 52] = at;
       must(may(memory, 0x90000) == right, ("who may wait: " + text).c_str());
     }
-  words[classes["BioPawn"] + 44] = words[classes["BioStage"] + 44];  // the class is gone, another one is at its address
+  words[classes["BioPawn"] + 44] = words[classes["CameraActor"] + 44];  // the class is gone, another one is at its address
   words[classes["BioPawn"] + 60] = classes["Actor"], words[0x90000 + 52] = classes["BioPawn"];
-  must(!may(memory, 0x90000), "an old answer for a new class");
+  must(may(memory, 0x90000) == me1::Waits::kNever, "an old answer for a new class");
   words[0x90000 + 52] = 0;
-  must(!may(memory, 0x90000), "an actor without a class");
+  must(may(memory, 0x90000) == me1::Waits::kNever, "an actor without a class");
   std::puts(bad ? "pose rate: WRONG" : "pose rate: ok");
   return bad != 0;
 }
