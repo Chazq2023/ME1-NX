@@ -21,8 +21,8 @@ the SDK's Xbox 360 runtime for the rest.
 ## Targets
 
 Locked 30 fps: handheld 540p -> 720p with FSR, docked 720p -> 1080p with FSR, with very small overclocks. The starting
-point is the profile of the sister ports (`config/sys-clk/config.ini`): CPU 1224 / GPU 460 / RAM 1600 MHz handheld, CPU
-1785 / GPU 768 / RAM 1600 MHz docked. DLC support and the options menu on L+R+Minus with the same options.
+point was the profile of the sister ports, CPU 1224 / GPU 460 MHz handheld; `config/sys-clk/config.ini` has had CPU 1326 /
+GPU 537 MHz since run 20, what the sessions ran with and the user's choice. Docked: CPU 1785 / GPU 768; RAM 1600 MHz in both. DLC support and the options menu on L+R+Minus with the same options.
 
 ## Phases
 
@@ -115,15 +115,32 @@ is done about it:
   (`me1_loading_budget`).
 - The deletion after a collection (`sub_823029B8`) stops after 2 ms, but the game looks at the clock only every 100 places:
   now after every object, and with 1 ms when the frame is full.
-- A profile-guided build (`tools/mac/pgo_merge.sh` has the steps), the greatest gain on the CPU in DAO: a third less for its
-  game thread.
+- A profile-guided build (`tools/mac/pgo_merge.sh` has the steps; README, step 8), recorded in run 16.
+- The game's memcpy, memmove and memset are the host's (the first was the most executed function of the profile).
+- A save's commit to the console's storage is done by a thread of its own (`me1_switch_save.cpp`), 1 s after the last write.
+- `tools/fetch_ahead.py`: the game walks through some 750 actors and their components several times a frame, and a quarter
+  of its thread's busy time was single instructions waiting for the memory of the next one (run 19's samples). Nine of those
+  loops ask for it early.
+- The guest's clock is read without a lock (`sdk/src/core/clock.cpp`; ~3,000 reads a frame), and names asked for with the
+  program's own texts are kept by the text's address (`me1_object_names.h`).
+
+The game thread's work in the slowest 10 s of play, handheld at 1326 / 537 MHz (not the same fight each time):
+
+| Run | Build | Work a frame | Frames a second |
+| :--- | :--- | ---: | ---: |
+| 14 | before all this | ~48 ms (a second at a time) | 18 to 25 |
+| 18 | profile-guided, native copies | 36.9 ms | 27.5 |
+| 19 | the same, with the stack recorder on | 38.8 ms | 25.8 |
+| 20 | memory fetched ahead, clock, names | 33.8 ms | 29.4 |
+
+What is left there is spread thin: actors 15 ms, the world's tick 12, the HUD 4.5, no function above 4 %.
 
 Threads on the console: its C library has no detach (`std::thread::detach()` throws and ends the game: run 13's first build,
 at the first collection; `build_switch.sh` refuses it now, `StartLongLivedThread` is the way), and its system never takes a
 core from a thread for one of a lower priority, so nothing may wait for another thread without sleeping in between.
 
-Still there in run 14: ~150 ms when some menus open, frames of 40 to 60 ms for a second or two in busy fights, and a
-full collection with its deletions (28 to 110 ms, at loads).
+Still there: ~150 ms when some menus open, single frames of 40 to 60 ms in fights (many actors at once, level scripts), an
+autosave's own packing, and a full collection with its deletions (28 to 110 ms, at loads).
 
 A release writes no log (`log_to_file`, `switch_profile_report` and the diagnostics are off in the built-in settings;
 `me1.toml` turns them on). The log has a `[gc]` line a collection and a `[glyphs]` line a font.

@@ -152,7 +152,9 @@ if [ -n "$CAPTURED" ]; then run "adding the shaders captured on the console (log
 
 # --- 7. The NRO ----------------------------------------------------------------------------------------------------
 step "7/9 the NRO (first time 20-30 min, then less)"
-run "DEV=0 build_switch.sh (log: out/nx-build.log)" env DEV=0 JOBS="$JOBS_ARG" bash tools/mac/build_switch.sh
+# A profile recorded on the console (README, step 8) is used when there is one: a third less work for the game's thread.
+PGO_ARG=""; if ls out/pgo/profile/*.gcda > /dev/null 2>&1; then PGO_ARG=use; echo "   with the profile in out/pgo/profile"; fi
+run "DEV=0 build_switch.sh (log: out/nx-build.log)" env DEV=0 PGO="$PGO_ARG" JOBS="$JOBS_ARG" bash tools/mac/build_switch.sh
 [ "$DRY" = 1 ] || [ -f out/sd/switch/me1-nx/me1.nro ] || die "no out/sd/switch/me1-nx/me1.nro after the build"
 
 # --- 8. The SD card folder -----------------------------------------------------------------------------------------

@@ -29,8 +29,8 @@
   Switch's native graphics API. The game's 30,000 shaders are converted ahead of time on your computer (Xenos microcode →
   SPIR-V → GLSL → DKSH) and read into memory before the game starts, so that none is compiled while you play.
 - **Switch-specific work:** FSR 1 upscaling with sharpening, FXAA, dynamic resolution, an in-game options menu, an audio
-  boost, Switch user saves and the 4th CPU core through a HOME-menu forwarder, both DLC packs, and Unreal's garbage
-  collection spread over all the CPU cores (it was a stutter every 30 seconds).
+  boost, Switch user saves and the 4th CPU core through a HOME-menu forwarder, both DLC packs, Unreal's garbage
+  collection spread over all the CPU cores (it was a stutter every 30 seconds), and saves written in the background.
 - **The third port of its family**, after [DAO-NX](https://github.com/Chazq2023/DAO-NX) (*Dragon Age: Origins*) and
   [DAO2-NX](https://github.com/Chazq2023/DAO2-NX) (*Dragon Age II*), whose renderer, runtime and build chain it uses.
 
@@ -41,9 +41,11 @@
 > creation, the opening scenes and the beginning of the first mission. Things to know:
 > - **Only the beginning has been played.** Nobody has finished the game on it yet; the rest of the campaign, docked play
 >   and long sessions are untested.
-> - **It is not a locked 30 fps everywhere.** In the last test (handheld, 540p upscaled to 720p, CPU 1326 / GPU 537 MHz)
->   it held 29 to 30 fps on average. Busy fights drop below that for a second or two, and opening some menus pauses the
->   game for about 0.15 seconds. The [clock profile](#clock-profile) is a little lower than that and has not been measured.
+> - **Close to a locked 30 fps, not all the way.** In the last test (handheld, 540p upscaled to 720p, CPU 1326 / GPU
+>   537 MHz, the [clock profile](#clock-profile)) the heaviest fights ran at 29 to 30 fps. Single frames still take longer
+>   there, and saving or opening some menus pauses the game for a moment. **These figures are from a build with a
+>   recorded profile ([step 8](#8-for-smooth-fights-a-recorded-profile-recommended)); earlier builds without one fell to about
+>   20 fps there.**
 > - **The first start is not complete.** The game makes a few of its shaders itself while it runs, so no disc has them:
 >   until you have added them ([step 7](#7-after-the-first-start-the-games-own-shaders-once)), films are black and some
 >   menus and text are missing.
@@ -158,7 +160,8 @@ shaders and the NRO are.
   `--dry-run` shows what it would do; `--jobs 4` uses less RAM; `--help` lists everything.
 
 Then copy it onto the card ([Installing on the Switch](#installing-on-the-switch)), start the game once, and do
-[step 7](#7-after-the-first-start-the-games-own-shaders-once).
+[step 7](#7-after-the-first-start-the-games-own-shaders-once) and, for smooth fights,
+[step 8](#8-for-smooth-fights-a-recorded-profile-recommended).
 
 ### Or step by step
 
@@ -229,6 +232,28 @@ bash tools/mac/build_all.sh --captured "/Volumes/<SD>/switch/me1-nx"
 
 It adds them in minutes and builds the NRO again. Copy the result onto the card as before. If something is missing later in
 the game, the same command adds what was saved since.
+
+#### 8. For smooth fights: a recorded profile (recommended)
+
+The compiler makes much better code when it knows which parts of the game run most. That has to be recorded once on your
+Switch, and it is what keeps busy fights near 30 fps:
+
+```sh
+PGO=generate bash tools/mac/build_switch.sh       # an NRO that records; copy out/sd/switch/me1-nx/me1.nro onto the card
+```
+
+Play for 15 minutes or so, fights included (this build is slow: that is expected). It writes to
+`sdmc:/switch/me1-nx/pgo/` every two minutes and when you press **HOME**; wait about 5 seconds after that before closing the
+game. Then, with the card in your Mac:
+
+```sh
+bash tools/mac/pgo_merge.sh "/Volumes/<SD>/switch/me1-nx/pgo"
+bash tools/mac/build_all.sh --disc "/path/to/Mass Effect.iso"   # or: PGO=use DEV=0 bash tools/mac/build_switch.sh
+```
+
+`build_all.sh` uses the profile from then on. Copy the new `me1.nro` onto the card; the `pgo/` folder there can be deleted.
+A profile fits the code it was recorded with: after an update that translates the game anew, record it again. Do not share
+it: it is made from your game.
 
 ## Installing on the Switch
 
@@ -307,15 +332,15 @@ profile is for it.
 
 ### Clock profile
 
-The targets (all from the console's own clock table, no overclocking module needed):
+The clocks the port is tuned for (all from the console's own clock table):
 
 | | CPU | GPU | RAM |
 | :--- | ---: | ---: | ---: |
-| **Handheld** (540p → 720p with FSR) | 1224 MHz | 460 MHz | 1600 MHz |
+| **Handheld** (540p → 720p with FSR) | 1326 MHz | 537 MHz | 1600 MHz |
 | **Docked** (720p → 1080p with FSR) | 1785 MHz | 768 MHz | 1600 MHz |
 
-The test sessions ran in handheld mode at CPU 1326 and GPU 537 MHz; if your sys-clk allows those, they are the measured
-choice for now. Turning on **dynamic resolution** in the options helps at any clock.
+The handheld row is what the test sessions ran with; docked play has not been measured. The original sys-clk holds the
+handheld GPU at 460 MHz at most, its forks allow 537. Turning on **dynamic resolution** in the options helps at any clock.
 
 With [sys-clk](https://github.com/retronx-team/sys-clk) (or a fork of it) installed, add the `[014D45314E580000]` section of
 [`config/sys-clk/config.ini`](config/sys-clk/config.ini) (`sys-clk-config.ini` in the release) to
