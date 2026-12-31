@@ -72,6 +72,8 @@ struct HostSurface {
   // banjo-nx (2026-10-19, banjo_renut_resolve_skip): bumped by every draw that can write it (a colour write mask; for
   // depth, a depth write or stencil writes) and every clear of it; part of a resolve's signature.
   uint64_t writes = 0;
+  // ME1-NX (2026-12-31, me1_renut_masked_early_z): how often a depth target was cleared (also by a draw).
+  uint64_t depth_resets = 0;
   // me2-nx-deko (2026-10-25, me2_renut_edram_7e3_alias): RB_COLOR_INFO of the view (EDRAM format at bits 16-19), and the
   // order of the last write (draw or clear) among all targets, so a view over EDRAM another format wrote later can take
   // that content (SyncEdramAliasLocked).

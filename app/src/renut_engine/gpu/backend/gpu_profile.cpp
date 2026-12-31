@@ -56,6 +56,7 @@ std::unordered_map<std::string, uint32_t> g_ids = {{"(list end)", kEndOfList}, {
 // Since the last report: GPU nanoseconds per kind, and frames.
 std::vector<uint64_t> g_totals;
 std::vector<uint64_t> g_draws;  // banjo-nx (package 28b): draws per kind (CountDraw)
+std::vector<uint64_t> g_vertices;  // ME1-NX: and their indices
 uint64_t g_frames = 0;
 std::chrono::steady_clock::time_point g_last_report = std::chrono::steady_clock::now();
 
@@ -89,12 +90,14 @@ void Report(double interval) {
     const uint64_t draws = k < g_draws.size() ? g_draws[k] : 0;
     lines += fmt::format("\n  {:7.3f} ms  {}", double(kinds[i].first) / per_frame, g_names[k]);
     if (draws)
-      lines += fmt::format("  ({:.1f} draws a frame)", double(draws) / double(g_frames));
+      lines += fmt::format("  ({:.1f} draws a frame, {:.1f} k indices)", double(draws) / double(g_frames),
+                           double(g_vertices[k]) / double(g_frames) / 1000.0);
   }
   RGPU_INFO("GPU profile: {:.3f} ms per frame over {} frames{}", double(total) / per_frame,
             g_frames, lines);
   std::fill(g_totals.begin(), g_totals.end(), 0);
   std::fill(g_draws.begin(), g_draws.end(), 0);
+  std::fill(g_vertices.begin(), g_vertices.end(), 0);
   g_frames = 0;
 }
 
@@ -114,13 +117,16 @@ std::string_view Name(uint32_t label) {
   return label < g_names.size() ? std::string_view(g_names[label]) : std::string_view("?");
 }
 
-void CountDraw(VideoState &s, uint32_t label) {
+void CountDraw(VideoState &s, uint32_t label, uint32_t vertices) {
   // Counted when recorded; reported with the frames the GPU profile collected (both every frame).
   if (!g_slots[s.frame].active)
     return;
-  if (g_draws.size() <= label)
+  if (g_draws.size() <= label) {
     g_draws.resize(label + 1);
+    g_vertices.resize(label + 1);
+  }
   ++g_draws[label];
+  g_vertices[label] += vertices;
 }
 
 void Mark(VideoState &s, uint32_t label) {

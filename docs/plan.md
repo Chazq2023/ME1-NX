@@ -146,6 +146,22 @@ core from a thread for one of a lower priority, so nothing may wait for another 
 Still there: ~150 ms when some menus open, single frames of 40 to 60 ms in fights (many actors at once, level scripts), an
 autosave's own packing, and a full collection with its deletions (28 to 110 ms, at loads).
 
+The Citadel's Presidium is the other way round: the GPU's 28 to 32 ms a frame at 537 MHz (853x480), the CPU not late
+(run 22; dynamic resolution was at its floor). What that log led to (2026-12-31, not measured on the console yet):
+
+- **The bushes, 9.4 ms.** The game draws leaves twice, a depth pass with the leaves' shape cut out, then colour with the
+  same cut and depth writes on; a draw that discards and writes depth has its depth test after the pixel shader, so every
+  hidden leaf was shaded. The colour draw of a mesh the depth pass has drawn goes without the depth write now and is tested
+  first (`me1_renut_masked_early_z`, `render/masked_depth.h`; test: `tools/tests/masked_depth`). The match is exact: index
+  range, vertex buffer, the object's matrix (vertex constants 1 to 4), the depth target since its last clear. Both passes'
+  vertex shaders have the same position arithmetic, so the depths are equal bit for bit.
+- **FSR's upscale, 4 ms in every scene.** A pixel whose 12 neighbours differ by 8 of 255 at most takes the bilinear sample:
+  half of the pixels, the picture changed by 0.34 of 255 (`tools/tests/easu`, a model on the computer).
+- **FXAA, 0.9 ms with "Anti-aliasing" off.** The pass did not ask the setting.
+
+The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
+`[masked-depth]` says how many leaves' draws go the new way.
+
 A release writes no log until "Logging" is turned on in the options menu (`me1_logging`, `me1_logging.cpp`: the log, `[tick]`,
 `[spike]`, `[input]` and the GPU's time by pass and pixel shader, from that moment on, no restart). The stack sampler and the
 other diagnostics are only in `me1.toml`. The log has a `[gc]` line a collection and a `[glyphs]` line a font.
