@@ -212,7 +212,8 @@ drawing thread took 52 ms a frame for ~4,000 draws, the GPU up to 56 at 853x480,
   longer asks the system for memory.
 
 Run 26: firing on the Presidium, 25 to 29 fps, the GPU in time (28 ms at 480p). The game's own thread takes 39 to 45 ms a
-frame there, 30 when nobody fires. What it led to (2026-12-31, not measured on the console yet):
+frame there, 30 when nobody fires. What it led to (2026-12-31; played since and much smoother by eye, without a log, so
+without figures):
 
 - **Characters out of sight** (`me1_skeletons.cpp`): 88 of 118 skeletons had not been seen for a second and 67 of those took
   every pose, because someone in view was within 15 m. What counts now is the distance from where the picture is taken (10 m;

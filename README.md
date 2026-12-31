@@ -38,12 +38,13 @@
 
 > [!WARNING]
 > **Early work in progress.** On a real Switch the game starts, plays and saves: the films, the main menu, character
-> creation, the opening scenes and the beginning of the first mission. Things to know:
-> - **Only the beginning has been played.** Nobody has finished the game on it yet; the rest of the campaign, docked play
+> creation, the first mission (Eden Prime) and the arrival at the Citadel. Things to know:
+> - **Only the first hours have been played.** Nobody has finished the game on it yet; the rest of the campaign, docked play
 >   and long sessions are untested.
-> - **Close to a locked 30 fps, not all the way.** In the last test (handheld, 540p upscaled to 720p, CPU 1326 / GPU
->   537 MHz, the [clock profile](#clock-profile)) the heaviest fights ran at 29 to 30 fps. Single frames still take longer
->   there, and saving or opening some menus pauses the game for a moment. **These figures are from a build with a
+> - **Close to a locked 30 fps, not all the way.** In the measured tests (handheld, 540p upscaled to 720p, CPU 1326 / GPU
+>   537 MHz, the [clock profile](#clock-profile)) the heaviest fights on Eden Prime ran at 29 to 30 fps. The Citadel is the
+>   heaviest place so far: it runs far better since v0.1.1, but fights there can still dip. Single frames take longer now
+>   and then, and saving or opening some menus pauses the game for a moment. **These figures are from a build with a
 >   recorded profile ([step 8](#8-for-smooth-fights-a-recorded-profile-recommended)); earlier builds without one fell to about
 >   20 fps there.**
 > - **The first start is not complete.** The game makes a few of its shaders itself while it runs, so no disc has them:
