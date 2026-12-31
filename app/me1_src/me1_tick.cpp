@@ -37,6 +37,10 @@ REX_EXTERN(__imp__sub_823A0268);  // the levels to show and hide
 REX_EXTERN(__imp__sub_8231BAD0);  // UObject::ProcessAsyncLoading
 REX_EXTERN(__imp__sub_824B88B0);  // UGameViewportClient::Draw
 
+namespace me1::skeletons {
+std::string Report();  // me1_skeletons.cpp
+}
+
 namespace {
 
 using namespace me1::tick;
@@ -98,6 +102,7 @@ void Tell(const State& s, double work) {
     std::fill(r.sum, r.sum + kParts, 0.0);
     r.ticks = r.over = 0;
     r.window = now;
+    if (const std::string skeletons = me1::skeletons::Report(); !skeletons.empty()) REXLOG_INFO("[skeletons] {}", skeletons);
   }
 }
 
@@ -107,6 +112,7 @@ void Tell(const State& s, double work) {
 REX_HOOK_RAW(sub_82215080) {
   State& s = g_state;
   std::fill(s.ms, s.ms + kParts, 0.0);
+  ++s.ticks;
   s.deleted = 0;
   s.loading_limit = 0.0;
   s.part = kEngine;

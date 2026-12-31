@@ -146,8 +146,9 @@ core from a thread for one of a lower priority, so nothing may wait for another 
 Still there: ~150 ms when some menus open, single frames of 40 to 60 ms in fights (many actors at once, level scripts), an
 autosave's own packing, and a full collection with its deletions (28 to 110 ms, at loads).
 
-The Citadel's Presidium is the other way round: the GPU's 28 to 32 ms a frame at 537 MHz (853x480), the CPU not late
-(run 22; dynamic resolution was at its floor). What that log led to (2026-12-31, not measured on the console yet):
+The Citadel's Presidium was the other way round: the GPU's 28 to 32 ms a frame at 537 MHz (853x480), the CPU not late
+(run 22; dynamic resolution was at its floor). What that log led to, and what it gave (run 23: the GPU 25 to 28 ms, mostly
+at 960x540; the cutscene into the Citadel 29.8 to 29.9 fps at 853x480):
 
 - **The bushes, 9.4 ms.** The game draws leaves twice, a depth pass with the leaves' shape cut out, then colour with the
   same cut and depth writes on; a draw that discards and writes depth has its depth test after the pixel shader, so every
@@ -158,6 +159,23 @@ The Citadel's Presidium is the other way round: the GPU's 28 to 32 ms a frame at
 - **FSR's upscale, 4 ms in every scene.** A pixel whose 12 neighbours differ by 8 of 255 at most takes the bilinear sample:
   half of the pixels, the picture changed by 0.34 of 255 (`tools/tests/easu`, a model on the computer).
 - **FXAA, 0.9 ms with "Anti-aliasing" off.** The pass did not ask the setting.
+
+  In run 23: the leaves' colour 6.3 -> 4.1 ms, the upscale 4.0 -> 2.4 to 3.0 ms, FXAA 0.9 -> 0.
+
+With the GPU on time, run 23's Citadel still had 30 to 47 of 300 frames over 34 ms, by the game's own thread: 12.7 to 14.9 ms
+of actors and 7 to 8.4 of the world a frame, a collection of 14 to 20 ms every 3 to 10 s, streaming. What that led to
+(2026-12-31, not measured on the console yet):
+
+- **One frame in hand** (`me1_frame_in_hand`, `me1_frame_pacing.cpp`, `me1_frame_queue.h`). The 30 fps cap was a timer of its
+  own, not the screen's refresh (`banjo_display_sync` never started with `me2_fps_limit` on), and an image was shown as soon
+  as it was there, so each late frame stayed for three refreshes. Now each image has a place two refreshes after the one
+  before it (swap interval 2), and the game may go on 2.5 refreshes before that place: a frame of 40 to 48 ms between
+  shorter ones is not seen. `tools/tests/frame_queue` has the model it was sized with; the price is 7 to 15 ms of input lag.
+  `[display]` in the log has how many images were shown for 2, 3, 4 refreshes; the frame counter counts those images.
+- **Characters out of sight** (`me1_unseen_pose_every`, `me1_skeletons.cpp`, `me1_pose_rate.h`). Every skeletal mesh has
+  Unreal's `bUpdateSkelWhenNotRendered` on, so everyone in the loaded levels got new bones every frame: a quarter of the
+  thread's work in run 19's stacks. A mesh not rendered for a second, farther than 15 m, without root motion or physics
+  takes a new pose every third frame; its animations' time and notifies go on. `[skeletons]` counts them.
 
 The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
 `[masked-depth]` says how many leaves' draws go the new way.

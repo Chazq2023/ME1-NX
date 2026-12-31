@@ -178,8 +178,8 @@ class Me1App : public rex::ReXApp {
            // L+R+Minus opens the options menu (me1_options_menu.cpp: shadows, render resolution, frame counter; touch or
            // controller; Save writes them into me1.toml).
            "input_app_menu_shortcut = true\n"
-           // The goal is a locked 30 fps: every frame released 1/30 s apart (me2_fps_limit, aligned to the display's
-           // refreshes by banjo_display_sync).
+           // The goal is a locked 30 fps: every second refresh of the screen a frame, with one in hand
+           // (me1_frame_pacing.cpp).
            "me2_fps_limit = 30\n"
            // The hashes of the pixel shaders that begin the final pass (DA2: its gameplay tonemap): that pass stays at
            // the display's size when a menu draws after it. None yet for Mass Effect: to be read off the frame log.
