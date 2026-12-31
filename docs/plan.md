@@ -232,9 +232,20 @@ Run 27, a new game on v0.1.1: in the opening on the Normandy the background move
 moved in every one. The cutscene's camera hangs on a bone of a skeleton that is never rendered, so it counted as out of
 sight, and with it more than 10 m away its pose waited. In the 1,768 level packages 427 `CameraActor`s are attached to a
 `SkeletalMeshActor` (423 to a bone) and none to a character or a `BioInert`; a conversation's cameras are the bones of its
-`BioStage`. So only `Pawn`s and `BioInert`s may go without a pose now (`me1::MayWait`, test: `tools/tests/pose_rate`). They
-are nearly all of the Citadel's skeletons, so what shooting there gained should stay; `[skeletons]` counts the others ("not
-characters").
+`BioStage`. So only `Pawn`s and `BioInert`s may go without a pose now (`me1::MayWait`, test: `tools/tests/pose_rate`);
+`[skeletons]` counts the others ("not characters").
+
+Run 28, the fix played: the picture moves in every frame (mean change from frame to frame 5.4 to 6.9 in the docking scene;
+v0.1.1 had 0.3, 2.1, 0.3, 2.5 on the Normandy). 27.5 to 30 fps in all 49 stretches of 10 s, 27.9 to 30 on the Presidium.
+What it costs: nearly all the skeletons that went without a pose were such rigs. The levels' `BioPawn`s have
+`bUpdateSkelWhenNotRendered` off (252 of 260 on the Citadel), so the engine leaves theirs out by itself. On the Presidium 1 to
+2 skeletons a frame wait now, 20 before, with 22 to 26 rigs there. The same view of space with 65 rigs took 5.3 ms instead
+of 3.5: 0.03 ms a rig, so about 0.5 ms a frame on the Presidium. To win that back: let the rigs wait whose cameras are not
+in use.
+
+The Council's holograms flash in a steady rhythm. The game's hologram material has a flicker of its own (`hFlicker`, a sine
+of the time far faster than the frame rate), so this is taken as the game's look and left alone. Not traced: whether the
+Council's red overlay uses that material.
 
 The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
 `[masked-depth]` says how many leaves' draws go the new way.
