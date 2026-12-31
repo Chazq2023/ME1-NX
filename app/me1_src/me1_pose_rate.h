@@ -12,8 +12,47 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
+#include <vector>
 
 namespace me1 {
+
+// Which actors may go without a pose at all: characters and vehicles (Pawn) and placed objects (BioInert). Nothing else:
+// the cameras of a cutscene hang on the bones of a skeleton nobody ever sees (423 of the levels' CameraActors are attached
+// to a bone of a SkeletalMeshActor, none to a pawn or a BioInert; a conversation's are the bones of its BioStage), and with
+// its pose every second frame the whole picture moves every second frame: run 27, the opening on the Normandy.
+//
+// `Memory` reads the game's: u32(address) and u16(address).
+template <class Memory>
+class MayWait {
+ public:
+  bool operator()(const Memory& m, uint32_t actor) {
+    const uint32_t type = m.u32(actor + 52), name = m.u32(type + 44);
+    for (const Known& k : known_)
+      if (k.type == type && k.name == name) return k.may;
+    bool may = false;
+    uint32_t depth = 0;
+    for (uint32_t c = type; c && depth < 32 && !may; c = m.u32(c + 60), ++depth)  // + 60: the class it derives from
+      may = Is(m, c, "Pawn") || Is(m, c, "BioInert");
+    if (known_.size() >= 64) known_.clear();
+    known_.push_back({type, name, may});
+    return may;
+  }
+
+ private:
+  struct Known {
+    uint32_t type, name;  // the name too: another class may come to the address
+    bool may;
+  };
+  static bool Is(const Memory& m, uint32_t object, std::string_view text) {
+    const uint32_t names = m.u32(0x82EC2608u), entry = names ? m.u32(names + 4 * m.u32(object + 44)) : 0;
+    if (!entry) return false;
+    for (uint32_t i = 0; i < text.size(); ++i)
+      if (m.u16(entry + 16 + 2 * i) != uint16_t(text[i])) return false;
+    return m.u16(entry + 16 + 2 * uint32_t(text.size())) == 0;
+  }
+  std::vector<Known> known_;
+};
 
 class PoseRate {
  public:

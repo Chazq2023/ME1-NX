@@ -228,6 +228,14 @@ without figures):
 - **The collection's lists are kept**: a new one each time had its helpers wait for the memory allocator's lock, 3 of 17 ms.
 - The first line of an actor's components is asked for ahead too (`tools/fetch_ahead.py`).
 
+Run 27, a new game on v0.1.1: in the opening on the Normandy the background moved every second frame only, while Shepard
+moved in every one. The cutscene's camera hangs on a bone of a skeleton that is never rendered, so it counted as out of
+sight, and with it more than 10 m away its pose waited. In the 1,768 level packages 427 `CameraActor`s are attached to a
+`SkeletalMeshActor` (423 to a bone) and none to a character or a `BioInert`; a conversation's cameras are the bones of its
+`BioStage`. So only `Pawn`s and `BioInert`s may go without a pose now (`me1::MayWait`, test: `tools/tests/pose_rate`). They
+are nearly all of the Citadel's skeletons, so what shooting there gained should stay; `[skeletons]` counts the others ("not
+characters").
+
 The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
 `[masked-depth]` says how many leaves' draws go the new way.
 
