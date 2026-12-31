@@ -4,6 +4,7 @@
 // Run 14 (handheld, CPU 1326 MHz) had stretches of up to a second at 18 to 25 fps in the busy fights. The GPU was not
 // late; this thread had ~48 ms of work where the frames around had 20 to 25, and most of the stretches began at a garbage
 // collection and had the SD card busy: an area going, the next one coming.
+#include "me1_skeletons.h"
 #include "me1_tick.h"
 
 #include "me1_logging.h"
@@ -36,10 +37,6 @@ REX_EXTERN(__imp__sub_824514B8);  // USequence::UpdateOp
 REX_EXTERN(__imp__sub_823A0268);  // the levels to show and hide
 REX_EXTERN(__imp__sub_8231BAD0);  // UObject::ProcessAsyncLoading
 REX_EXTERN(__imp__sub_824B88B0);  // UGameViewportClient::Draw
-
-namespace me1::skeletons {
-std::string Report();  // me1_skeletons.cpp
-}
 
 namespace {
 

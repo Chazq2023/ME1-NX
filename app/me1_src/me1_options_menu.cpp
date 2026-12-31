@@ -421,7 +421,7 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
       choices_.detailed = false;
     });
     ImGui::SameLine();
-    Choice("Detailed##logging", choices_.detailed, button, [&] { choices_.logging = choices_.detailed = true; });
+    Choice("Full##logging", choices_.detailed, button, [&] { choices_.logging = choices_.detailed = true; });
 
     ImGui::Spacing();
     PushFont(small_font);
@@ -431,7 +431,7 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
         "FXAA off: a little faster and sharper, with more jagged edges. Dynamic resolution drops to 480p handheld / "
         "540p TV only while the GPU cannot keep 30 fps. Audio boost: Medium +6 dB, High +10 dB; the loudest moments "
         "are turned down a little instead of crackling. Logging: notes on the SD card (logs) for "
-        "looking into a problem; Detailed adds 10 MB and small stutters, until the game ends.");
+        "looking into a problem; Full adds up to 11 MB, until the game ends.");
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
     if (!error_.empty())
@@ -523,7 +523,7 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
                 "frame rate {}, logging {}; {}",
                 choices_.shadow ? "low" : "normal", choices_.handheld, choices_.docked, choices_.fxaa ? "on" : "off",
                 choices_.dynamic ? "on" : "off", boost_name, choices_.fps ? "shown" : "hidden",
-                choices_.detailed ? "detailed" : choices_.logging ? "on" : "off", written ? "written to " + g_config_path.string() : "NOT written: " + error);
+                choices_.detailed ? "full" : choices_.logging ? "on" : "off", written ? "written to " + g_config_path.string() : "NOT written: " + error);
     error_ = written ? std::string() : error;
     return written;
   }

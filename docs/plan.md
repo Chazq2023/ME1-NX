@@ -177,7 +177,7 @@ of actors and 7 to 8.4 of the world a frame, a collection of 14 to 20 ms every 3
 - **Characters out of sight** (`me1_unseen_pose_every`, `me1_skeletons.cpp`, `me1_pose_rate.h`). Every skeletal mesh has
   Unreal's `bUpdateSkelWhenNotRendered` on, so everyone in the loaded levels got new bones every frame: a quarter of the
   thread's work in run 19's stacks. A mesh not rendered for a second, farther than 15 m, without root motion or physics
-  takes a new pose every third frame; its animations' time and notifies go on. `[skeletons]` counts them.
+  takes a new pose every third frame (every fourth since run 26); its animations' time and notifies go on. `[skeletons]` counts them.
 
 Run 24 on what is left there: the game's thread needs 32 to 33 ms a frame on average (actors 15 to 17, of which ~120
 skeletons 8; the world 7 to 10; the HUD 4), so any burst shows. A third of the skeletons are out of sight; only 19 to 28 of
@@ -185,7 +185,7 @@ them kept their pose. Then (2026-12-31):
 
 - **Not for characters in view.** One build gave small ones (a person 20 m away) a pose every second frame. The size was
   taken from the camera of play, and in a cutscene the picture is not that camera's: people close up moved at half the rate
-  (run 25). Everyone rendered in the last second has a pose in every frame now, and so has everyone within 15 m of them. The
+  (run 25). Everyone rendered in the last second has a pose in every frame now. The
   turn of the others is the actor's, for all of its skeletons: a head hangs on its body's bones.
 - **The bones natively** (`me1_native_bones`, `me1_bones.h`): ComposeSkeleton and the matrices for the GPU, the same bits.
 - **Memory asked for ahead**, as for the actors (`tools/fetch_ahead.py`): the next skeleton's component, mesh, bones and
@@ -194,7 +194,7 @@ them kept their pose. Then (2026-12-31):
 
 Run 25: the first view over the Presidium after the ship has docked, 3.5 seconds at 19 fps, all three late. The engine's
 drawing thread took 52 ms a frame for ~4,000 draws, the GPU up to 56 at 853x480, the game's thread 22. What it led to
-(2026-12-31, not measured on the console yet):
+(2026-12-31; run 26: every answer in time, the view far smoother):
 
 - **Late occlusion answers.** An answer the GPU had not written yet was "visible", so a slow frame drew ~250 objects of ~600
   that are behind something, which made the next one slow too; and 3 ms of every such frame were spent waiting for answers
@@ -211,17 +211,35 @@ drawing thread took 52 ms a frame for ~4,000 draws, the GPU up to 56 at 853x480,
   device's state is found first, then stored in exactly that much memory that nobody clears; the frame with 4,000 draws no
   longer asks the system for memory.
 
+Run 26: firing on the Presidium, 25 to 29 fps, the GPU in time (28 ms at 480p). The game's own thread takes 39 to 45 ms a
+frame there, 30 when nobody fires. What it led to (2026-12-31, not measured on the console yet):
+
+- **Characters out of sight** (`me1_skeletons.cpp`): 88 of 118 skeletons had not been seen for a second and 67 of those took
+  every pose, because someone in view was within 15 m. What counts now is the distance from where the picture is taken (10 m;
+  the rendering thread's own view, handed on with the occlusion queries, so it is right in cutscenes too). The others take a
+  pose every fourth frame, every second one within 8 m of someone in view, whose shadow and theirs may be in the picture.
+- **The names of a class's properties** (`me1_property_names.h`): the weapon's visual effect asks for them in every frame it
+  lives, 2 ms. Made once a class; now and then compared with the game's own.
+- **Areas stay loaded** (`me1_keep_levels`, `me1_levels.cpp`): two areas took turns being loaded and collected every two
+  seconds, 15 to 25 ms each time. With 64 MB of the console's memory free, what is not needed waits for the next collection
+  there is anyway, and is still there when it is needed again. `[levels]` names each area that comes and goes, with the free
+  memory.
+- **The collection's lists are kept**: a new one each time had its helpers wait for the memory allocator's lock, 3 of 17 ms.
+- The first line of an actor's components is asked for ahead too (`tools/fetch_ahead.py`).
+
 The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
 `[masked-depth]` says how many leaves' draws go the new way.
 
 A release writes no log until "Logging" is turned on in the options menu (`me1_logging`, `me1_logging.cpp`: the log, `[tick]`,
 `[spike]`, `[input]` and the GPU's time by pass and pixel shader, also of the slowest frame alone, from that moment on, no
-restart). "Detailed" is that and the stack sampler, whole stacks of the game's thread, the engine's drawing and the
-renderer's into `logs/rex/`, until the game ends. The other diagnostics are only in
-`me1.toml`. The log has a `[gc]` line a collection and a `[glyphs]` line a font.
+restart). "Full" is that and the stack sampler, whole stacks of the game's thread, the engine's drawing and the
+renderer's into `logs/rex/`, until the game ends: `rex_trees.bin` (a tree of calls every 5 s: `tools/stack_tree.py`; test:
+`tools/tests/stack_tree`) and `rex_hitches.log` (the long frames sample by sample: `tools/hitch_report.py`). They are written
+by a thread of the lowest priority; until run 26 the report was made by the sampler itself, which held the game for 80 to
+140 ms every 10 s. The other diagnostics are only in `me1.toml`. The log has a `[gc]` line a collection and a `[glyphs]` line a font.
 
 `tools/tests/native_cpu`: `native_test.py` runs the game's own code (in an interpreter) and the native file on the same
-memory and compares (`--only bones`: the skeletons); `planted.py` checks that it notices mistakes; `gc_threads.sh` is the collection's threads on a heap of
+memory and compares (`--only bones`: the skeletons, `--only properties`: the property names); `planted.py` checks that it notices mistakes; `gc_threads.sh` is the collection's threads on a heap of
 the game's size, with ThreadSanitizer too.
 
 ## Looking into a frame

@@ -59,6 +59,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -86,6 +87,7 @@
 #include "sa2_capture.h"  // g_sa2_game_frames: counted at each Swap
 #include "me1_flare_counts.h"
 #include "me1_occlusion_history.h"
+#include "me1_skeletons.h"
 
 REXCVAR_DEFINE_BOOL(me1_occlusion_queries, true, "ME1/Renderer",
                     "Real occlusion queries for the game's occlusion culling (host queries around the query's draws); off = "
@@ -732,6 +734,20 @@ BANJO_RENUT_HOOK_RAW(sub_82229158) {
 BANJO_RENUT_HOOK_RAW(sub_826E7C98) {
   const int saved = t_wait;
   t_object = ctx.r7.u32 == kObjectMark ? ctx.r6.u32 : 0;
+  if (t_object) {
+    // Where the picture is taken from: the one place that is right in a cutscene too (me1_skeletons.cpp).
+    static uint32_t last_view = 0;
+    static uint64_t last_frame = 0;
+    const uint32_t view = ctx.r8.u32;
+    const uint64_t frame = g_sa2_game_frames.load(std::memory_order_relaxed);
+    if (view && (view != last_view || frame != last_frame)) {
+      last_view = view, last_frame = frame;
+      constexpr uint32_t kViewOrigin = 384;  // FSceneView::ViewOrigin (sub_824F50B0 measures distances from it), + 12: w
+      const auto at = [&](uint32_t i) { return std::bit_cast<float>(LoadBE(base, view + kViewOrigin + i * 4)); };
+      if (at(3) > 0.0f)  // a perspective view: a point, not a direction
+        me1::skeletons::SeenFrom(at(0), at(1), at(2), frame);
+    }
+  }
   ctx.r7.u64 = 0;  // said once: the other readers (lights, flares) do not say anything
   t_wait = 1;
   __imp__sub_826E7C98(ctx, base);

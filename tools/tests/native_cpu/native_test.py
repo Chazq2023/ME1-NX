@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The game's own PowerPC code against the native versions (app/me1_src/me1_native_cpu.cpp), on random data.
 
-  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 15] [--only gc|purge|packer|objects|names|copies|bones]
+  python3 tools/tests/native_cpu/native_test.py [--image out/default_image.bin] [--seconds 15] [--only gc|purge|packer|objects|names|properties|copies|bones]
 
 The game's code comes from the user's own copy (out/default_image.bin, made by the codegen) and runs in ppcrun.py. The
 same start is laid out in two copies of the console's memory; in one the game's function runs, in the other the hook,
@@ -329,6 +329,68 @@ def names_case(rnd, lib):
     return done, count[id(ONE)]
 
 
+def properties_case(rnd, lib):
+    """Classes with parents, components and structures; the list of each asked for again and again, by several objects, into
+    arrays with something in them, and classes that go and leave their place to others."""
+    random.seed(rnd.random())
+    PROPERTY, STRUCTURE, PARENT = HOST + 0x1000, HOST + 0x1010, HOST
+    text = lambda m, a: m.texts[u32(a)] if a else ''
+    def say(m, a, t):   # an FString at `a` whose text is known by its address alone
+        at = 0x50000000 + 16 * len(m.texts); m.texts[at] = t; m.w(a, at); m.w(a + 4, len(t) + 1); m.w(a + 8, len(t) + 1); return a
+    def to_string(g, f, m): m.made += 1; g[3] = say(m, u32(g[3]), 'n%X_%d' % (m.r(u32(g[4])), m.r(u32(g[4]) + 4)))
+    def joined(g, f, m): g[3] = say(m, u32(g[3]), text(m, g[5]) + '.' + text(m, g[6]))
+    def init(g, f, m):
+        t = text(m, g[4]); m.w(u32(g[3]), sum((i + 1) * ord(c) * 7919 for i, c in enumerate(t)) & 0xFFFFFF); m.w(u32(g[3]) + 4, len(t))
+    stubs = {**heap_stubs(), 0x82389790: to_string, 0x82210490: lambda g, f, m: say(m, u32(g[3]), 'none'), 0x822F68F8: joined,
+             0x82389648: init, 0x822105C8: lambda g, f, m: None, PARENT: lambda g, f, m: g.__setitem__(3, m.r(u32(g[3]) + 60)),
+             0x82267B38: lambda g, f, m: g.__setitem__(3, PROPERTY), 0x82267A48: lambda g, f, m: g.__setitem__(3, STRUCTURE)}
+    def layout(m):
+        r = random; w = m.w; m.texts, m.made = {}, 0
+        w(STRUCTURE + 60, PROPERTY); w(PROPERTY + 60, 0)
+        table = m.alloc(400); w(table + 304, PARENT); other = m.alloc(80); w(other + 60, 0)
+        def fill(c, structures, parent):   # a class or a structure, with its properties
+            first = last = 0
+            for _ in range(r.randint(0, 7)):
+                p = m.alloc(140); kind = r.choice((PROPERTY, PROPERTY, STRUCTURE if structures else PROPERTY, other))
+                w(p + 52, kind); w(p + 4, r.choice((r.randint(0, 99), r.randint(0, 99), -1))); w(p + 44, r.randint(1, 0xFFFF)); w(p + 48, r.randint(0, 2))
+                m.store(p + 76, 8, r.getrandbits(33) | (r.random() < 0.6) << 33 | r.getrandbits(8) << 34)
+                if kind == STRUCTURE: w(p + 128, r.choice(structures))
+                if last: w(last + 64, p)
+                else: first = p
+                last = p
+            w(c, table); w(c + 4, r.randint(0, 99999)); w(c + 44, r.randint(1, 0xFFFF)); w(c + 48, 0); w(c + 60, parent); w(c + 76, first)
+        structures = []
+        for _ in range(3): s_ = m.alloc(140); fill(s_, [], r.choice((0, *structures))); structures.append(s_)
+        classes, objects = [], []
+        for _ in range(r.randint(2, 6)):
+            c = m.alloc(400); fill(c, structures, r.choice((0, *classes))); n = r.choice((0, 0, r.randint(1, 3))); d = m.alloc(16 * n + 4)
+            for i in range(n):
+                w(d + 16 * i + 4, r.randint(1, 0xFFFF)); w(d + 16 * i + 8, 0); o = m.alloc(80) if classes and r.random() < 0.8 else 0
+                w(d + 16 * i + 12, o)
+                if o: w(o + 52, r.choice(classes))
+            w(c + 296, d); w(c + 300, n); classes.append(c)
+        for _ in range(8): o = m.alloc(80); w(o + 52, r.choice((*classes, *classes, 0))); objects.append(o)
+        return classes, objects, m.alloc(12), table
+    if rnd.random() < 0.2: lib.forget_properties()
+    classes, objects, out, _ = both(layout)
+    names = 0
+    for step in range(24):
+        if rnd.random() < 0.15:   # another class where one was, told apart by one of the things looked at
+            c = rnd.choice(classes); at, v = rnd.choice(((4, rnd.randint(100000, 200000)), (44, rnd.randint(0x10000, 0x20000)), (60, 0), (76, 0), (300, 0)))
+            for m in (ONE, TWO):
+                m.w(c + at, v)
+                for o in classes:   # those made from it go with it
+                    if o != c: m.w(o + 4, rnd.randint(300000, 400000) if m is ONE else ONE.r(o + 4))
+        had = rnd.choice((0, 0, rnd.randint(1, 5)))
+        for m in (ONE, TWO):
+            d = 0x58000000 + 0x1000 * step; m.w(out, d if had else 0); m.w(out + 4, had); m.w(out + 8, had)
+            for i in range(had): m.store(d + 8 * i, 8, 0x1234567 * (i + 1))
+        compare(lib, 0x8244BD40, (rnd.choice(objects), out), stubs, 'properties', outside=(out, out + 8))
+        n = ONE.r(out + 4); one, two = (m.m[m.r(out):m.r(out) + 8 * n] for m in (ONE, TWO))
+        assert one == two and TWO.r(out + 8) >= n, ('the names', step, one, two); names += n
+    return 24, names, ONE.made, TWO.made
+
+
 def copies_case(rnd, lib):
     random.seed(rnd.random())
     data = random.randbytes(0x3000)
@@ -425,6 +487,7 @@ def main():
                                 ('purge', purge_case, '{} places, {} deleted; {} times gone on with in the next frame'),
                                 ('packer', pack_case, '{} rectangles placed, {} times no room'),
                                 ('objects', objects_case, '{} objects, {} found'), ('names', names_case, '{} lookups, {} names'),
+                                ('properties', properties_case, '{} lists, {} names; {} texts made by the game, {} with the lists kept'),
                                 ('copies', copies_case, '{} calls, {} bytes'),
                                 ('bones', bones_case, '{} bones composed, {} for the GPU, {} by a controller')):
             if A.only not in ('', name): continue

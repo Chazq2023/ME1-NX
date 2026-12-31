@@ -40,15 +40,15 @@ MACROS = (
 )
 
 # An actor's lines the loops read: +0 its class's functions, +8 flags, +60, +76, +80 its lists of components, +108, +132,
-# +140, +148. Six ahead: the actor; four ahead: its list of components; two ahead: the first two components, whose +52,
-# +80, +84 (flags, class) and +212 (when it ticked last) are read.
+# +140, +148. Six ahead: the actor; four ahead: its list of components; two ahead: the first two components, whose +0,
+# +52 (class), +80, +84 (flags) and +212 (when it ticked last) are read.
 ACTORS = ('const uint32_t list = {LIST}, n = {COUNT}, i = {INDEX}; '
           'const uint32_t a = REX_LOAD_U32(list + 4 * AT(i, 6, n)); FETCH(a); FETCH(a + 64); FETCH(a + 128); '
           'const uint32_t b = REX_LOAD_U32(list + 4 * AT(i, 4, n)), b1 = SAFE(b, {OTHER}), h = REX_LOAD_U32(b1 + 76); FETCH(h); '
           'const uint32_t c = REX_LOAD_U32(list + 4 * AT(i, 2, n)), c1 = SAFE(c, {OTHER}); '
           'const uint32_t d0 = REX_LOAD_U32(c1 + 76), d = OF(c, d0), d1 = SAFE(d, {OTHER}), m = REX_LOAD_U32(c1 + 80); '
           'const uint32_t e = REX_LOAD_U32(d1), f = REX_LOAD_U32(d1 + (4u & uint32_t((1 - int32_t(m)) >> 31))); '
-          'FETCH(e + 80); FETCH(e + 212); FETCH(f + 80); FETCH(f + 212);')
+          'FETCH(e); FETCH(e + 80); FETCH(e + 212); FETCH(f); FETCH(f + 80); FETCH(f + 212);')
 
 # The second list of components of an actor (+60, +64), which AActor::UpdateComponents goes through.
 UPDATED = ('const uint32_t world = REX_LOAD_U32(0x82EAEA94u), level = REX_LOAD_U32(REX_LOAD_U32(world + 72) + '
@@ -94,9 +94,9 @@ def primitives(left, bit, first, at4, elements, then):
 
 
 # Not a fetch: which object's answer the reader of the occlusion queries is about to ask for, for its hook (sub_826E7C98 in
-# app/me1_src/me1_occlusion.cpp), in two registers a call leaves undefined; the mark says that the first holds one. The hook
-# is given the query alone, and the queries come from a pool.
-OBJECT = '{r6}.u32 = {r30}.u32; {r7}.u32 = 0x4D453142u;'
+# app/me1_src/me1_occlusion.cpp), and the view it is about, in registers a call leaves undefined; the mark in the second says
+# that the others hold them. The hook is given the query alone, and the queries come from a pool.
+OBJECT = '{r6}.u32 = {r30}.u32; {r7}.u32 = 0x4D453142u; {r8}.u32 = {r21}.u32;'
 
 # function, label of the block (None: from its start), the instruction the statement follows, the statement
 PLACES = [
@@ -106,6 +106,10 @@ PLACES = [
      .replace('{INDEX}', '({r5}.u32 >> 2)').replace('{OTHER}', '{r11}.u32')),
     # UWorld::Tick: the loop that updates the components of every actor; its iterator is at r1 + 144.
     ('82485D60', '824866EC', 'lwz r29,160(r1)', UPDATED),
+    # The actor it is at: the components after the next one.
+    ('82485D60', '82486720', 'lwz r11,76(r29)',
+     'const uint32_t i = {r31}.u32 >> 2, n = i + {r30}.u32; '
+     'const uint32_t a = REX_LOAD_U32({r11}.u32 + 4 * AT(i, 2, n)); FETCH(a); FETCH(a + 80);'),
     # and its three loops over the components that tick by themselves.
     ('82485D60', '824861C4', 'lwz r11,12(r24)', ticked(12)),
     ('82485D60', '82486278', 'lwz r11,36(r24)', ticked(36)),

@@ -103,13 +103,16 @@ CASES = {
       if (ahead(6)) { asked(ahead(6)); asked(ahead(6) + 64); asked(ahead(6) + 128); }
       if (ahead(4)) asked(load(ahead(4) + 76));
       const auto& v = w.parts[0][k + 2 < w.actors.size() ? k + 2 : k];
-      for (size_t j = 0; j < v.size() && j < 2; ++j) { asked(v[j] + 80); asked(v[j] + 212); } }''',
+      for (size_t j = 0; j < v.size() && j < 2; ++j) { asked(v[j]); asked(v[j] + 80); asked(v[j] + 212); } }''',
     ('82485D60', '824866EC'): '''for (uint32_t k = 0; k < w.actors.size(); ++k) {
       ctx.r1.u32 = object(400); memory[ctx.r1.u32 + 144] = k; memory[ctx.r1.u32 + 148] = 1; fetched.clear(); {S}
       auto ahead = [&](uint32_t n) { return w.actors[k + n < w.actors.size() ? k + n : k]; };
       if (ahead(4)) asked(load(ahead(4) + 60));
       const auto& v = w.parts[1][k + 2 < w.actors.size() ? k + 2 : k];
       for (size_t j = 0; j < v.size() && j < 2; ++j) { asked(v[j]); asked(v[j] + 80); } }''',
+    ('82485D60', '82486720'): '''for (size_t a = 0; a < w.actors.size(); ++a) for (uint32_t k = 0; k < w.parts[0][a].size(); ++k) {
+      R r11, r30, r31; r11.u32 = load(w.actors[a] + 76); r31.u32 = k * 4; r30.u32 = uint32_t(w.parts[0][a].size()) - k; fetched.clear(); {S}
+      const auto& v = w.parts[0][a]; if (k + 2 < v.size()) { asked(v[k + 2]); asked(v[k + 2] + 80); } }''',
     ('823EBBC0', '823EBC34'): '''for (size_t a = 0; a < w.actors.size(); ++a) for (uint32_t k = 0; k < w.parts[1][a].size(); ++k) {
       R r31, r11, r29; r31.u32 = w.actors[a]; r11.u32 = load(r31.u32 + 60); r29.u32 = k; fetched.clear(); {S}
       const auto& v = w.parts[1][a]; if (k + 2 < v.size()) { asked(v[k + 2]); asked(v[k + 2] + 80); } }''',
@@ -152,7 +155,8 @@ for function, label, left, bit, first, at4, elements, then in (
       if (n) { const uint32_t b = next[0]; %s } }''' % (
         ', '.join([left, bit, at4, elements] + ([first] if first else [])), left, bit, at4, elements,
         first + '.u32' if first else 'ctx.r1.u32 = object(120); memory[ctx.r1.u32 + 112]', then)
-CASES[('82392F28', '823931F0')] = '''{ R r6, r7, r30; r30.u32 = 0x40000000; {S} need(r6.u32 == 0x40000000 && r7.u32 == 0x4D453142u, "the object was not said"); }'''
+CASES[('82392F28', '823931F0')] = '''{ R r6, r7, r8, r21, r30; r30.u32 = 0x40000000; r21.u32 = 0x50000000; {S}
+      need(r6.u32 == 0x40000000 && r7.u32 == 0x4D453142u && r8.u32 == 0x50000000, "the object or the view was not said"); }'''
 CASES[('82211610', None)] = '''{ R r10; r10.u32 = 0x40000000; fetched.clear(); {S} asked(0x40000000); }'''
 NAMES = {('8225CA80', 'r10'): 'l_r10', ('8225CA80', 'r5'): 'l_r5', ('82300C70', 'r10'): 'ctx_r10'}
 

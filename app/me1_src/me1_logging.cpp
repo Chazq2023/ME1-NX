@@ -10,9 +10,9 @@
 // Off (a release's default): no file, none of these. The choice is me1_logging in me1.toml, so it also holds for the next
 // start, whose log then has the start-up too.
 //
-// Detailed: On, and the stack sampler (sdk/src/ui/switch_perf.cpp): in which of the game's functions its thread is, every
-// millisecond, for tools that say what a place in the game spends its time on. It makes stutters of its own (80 to 90 ms
-// every 10 s) and writes ~10 MB, so it is not kept: the next start has On.
+// Full ("detailed" here): On, and the stack sampler (sdk/src/ui/switch_perf.cpp): in which of the game's functions its
+// threads are, every millisecond, for tools/stack_tree.py and tools/hitch_report.py. The game is ~5 % slower meanwhile and
+// up to 11 MB are written, so it is not kept: the next start has On.
 #include "me1_logging.h"
 
 #include <filesystem>
