@@ -242,7 +242,7 @@ What it costs: nearly all the skeletons that went without a pose were such rigs.
 2 skeletons a frame wait now, 20 before, with 22 to 26 rigs there. The same view of space with 65 rigs took 5.3 ms instead
 of 3.5: 0.03 ms a rig, so about 0.5 ms a frame on the Presidium.
 
-So the rule after run 28 (`me1::MayWait`; not played yet):
+So the rule after run 28 (`me1::MayWait`):
 
 - `SkeletalMeshActor`s and everything unknown take every pose.
 - `Pawn`s and all `BioArtPlaceable`s (`BioInert`, `BioDoor`, `BioUseable`, `BioContainer`) may wait: no camera and nothing on
@@ -253,9 +253,19 @@ So the rule after run 28 (`me1::MayWait`; not played yet):
   no camera is more than 34 m from its stage before an animation moves it. Whether the picture is taken by the player's
   camera does not tell a conversation from play: it is in both.
 
+Run 29, played with that rule: on the Citadel 9 to 13 stages wait and 11 to 34 skeletons a frame go without a pose in play (1
+to 2 before), cutscenes and conversations right by eye. 26.4 to 30 fps in stretches of 10 s, 30 in most.
+
 The Council's holograms flash in a steady rhythm. The game's hologram material has a flicker of its own (`hFlicker`, a sine
 of the time far faster than the frame rate), so this is taken as the game's look and left alone. Not traced: whether the
 Council's red overlay uses that material.
+
+Their orange glow shines through whoever stands in front of it, and stays for a moment when they are gone. The glow is a
+`BioSunActor`: its sprites are in the foreground group, over everything, and are dimmed by how much of a small sprite is
+visible; it has a fade of its own of 2 s. That test (`sub_827E2D10`) is asked at the end of the depth pass (`sub_824F6890`),
+before the picture is drawn, and the depth pass (`sub_824F6DB0`) can leave out an object whose matrix is not the one of the
+frame before. So the game's own code lets it shine through people who move. Left alone; not compared with an Xbox 360, and
+not traced on the console whether the person in the picture was left out.
 
 The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
 `[masked-depth]` says how many leaves' draws go the new way.
