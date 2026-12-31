@@ -64,7 +64,11 @@ only; it writes `me1_hook_map.h`, whose hashes the device creation hook checks a
   (`me2_renut_fixed16_resolve_range` is off here; ME2's port multiplied it by 32, and every moving mesh was blurred at
   the greatest speed).
 - Occlusion queries: Unreal's reader (`sub_826E7C98`) loops up to 100,000 times until the answer is there, then divides
-  the count by the samples a pixel.
+  the count by the samples a pixel (2, as the console draws; the renderer draws one, so the count is given times 2).
+- **Lens flares take the count itself** (`sub_82393998` keeps it for a light; `sub_82714FA8` and `sub_82714120` make it a
+  brightness: the visible pixels against 1 % of the screen times the flare's size). The answer for culling when the GPU is
+  late, "visible", was a flare at full strength: blue streaks flashing over the walls of the Citadel. A flare keeps its
+  last count now (`me1_flare_counts.h`).
 
 ## Threads
 
@@ -142,8 +146,9 @@ core from a thread for one of a lower priority, so nothing may wait for another 
 Still there: ~150 ms when some menus open, single frames of 40 to 60 ms in fights (many actors at once, level scripts), an
 autosave's own packing, and a full collection with its deletions (28 to 110 ms, at loads).
 
-A release writes no log (`log_to_file`, `switch_profile_report` and the diagnostics are off in the built-in settings;
-`me1.toml` turns them on). The log has a `[gc]` line a collection and a `[glyphs]` line a font.
+A release writes no log until "Logging" is turned on in the options menu (`me1_logging`, `me1_logging.cpp`: the log, `[tick]`,
+`[spike]`, `[input]` and the GPU's time by pass and pixel shader, from that moment on, no restart). The stack sampler and the
+other diagnostics are only in `me1.toml`. The log has a `[gc]` line a collection and a `[glyphs]` line a font.
 
 `tools/tests/native_cpu`: `native_test.py` runs the game's own code (in an interpreter) and the native file on the same
 memory and compares; `planted.py` checks that it notices mistakes; `gc_threads.sh` is the collection's threads on a heap of

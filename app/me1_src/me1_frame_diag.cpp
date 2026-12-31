@@ -25,6 +25,7 @@
 #include <rex/platform.h>
 
 #include "me1_frame_diag.h"
+#include "me1_logging.h"
 #include "renut_engine/gpu/banjo_renut_deko3d.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"
 #include "renut_engine/gpu/overlay/app_integration.h"
@@ -120,7 +121,7 @@ void OnFrame(double work_ms, double sleep_ms) {
   char threads[320] = "";
 #if REX_PLATFORM_SWITCH
   static const bool spike_threads = REXCVAR_GET(me1_diag_spike_threads);
-  if (spike_threads)
+  if (spike_threads || me1::logging::On())
     RexSwitchPerfThreadsSince(spike_ms > 0 && work_ms >= double(spike_ms) ? threads : nullptr, sizeof(threads), 2.0);
 #endif
   if (!s.init) {

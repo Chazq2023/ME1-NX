@@ -46,6 +46,10 @@
 //   budget answer hidden (me1_occlusion_stale_hidden): the GPU's answer of one frame earlier than the console's.
 //   banjo_renut_ab_target 19 (the options menu's "Culling" test): every other 4 s every query answered visible (the
 //   behaviour before), the "[renut A/B]" line compares the halves.
+//   ME1-NX (2026-12-31): two readers use the count itself, not only whether it is 0: the lens flares (me1_flare_counts.h;
+//   sub_82393998 keeps their counts). They never get the "visible" answer. And the engine's read divides by the samples
+//   of a pixel (2: the console draws with 2x MSAA), which this renderer draws once: the count is multiplied by them, or
+//   every flare would have half its strength and an object of one pixel none.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -74,6 +78,7 @@
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/render/surfaces.h"
 #include "sa2_capture.h"  // g_sa2_game_frames: counted at each Swap
+#include "me1_flare_counts.h"
 
 REXCVAR_DEFINE_BOOL(me1_occlusion_queries, true, "ME1/Renderer",
                     "Real occlusion queries for the game's occlusion culling (host queries around the query's draws); off = "
@@ -126,6 +131,7 @@ struct Record {
   std::atomic<uint32_t> first{0}, count{0};
   std::atomic<uint32_t> state{kOpen};
   std::atomic<uint64_t> frame{0};  // g_sa2_game_frames at BEGIN
+  std::atomic<float> scale{1.0f};  // the scene's resolution scale when it was drawn (dynamic resolution changes it)
 };
 Record g_records[kRecords];
 
@@ -263,11 +269,13 @@ std::atomic<uint64_t> st_begun{0}, st_host_draws{0}, st_ready_age[4], st_late_ag
     st_recording{0}, st_asked_again{0};
 std::atomic<uint64_t> st_frames_seen{0};
 std::atomic<uint64_t> st_earlier[3];  // a late read's issue before: 0 ready, 1 not ready, 2 none / gone
+std::atomic<uint64_t> st_flares[3];   // the lens flares' counts: 0 the GPU's, 1 its last one (late), 2 none yet (dark)
 
 // The game frame whose waits g_budget_spent_us adds up (me1_occlusion_frame_wait_us).
 std::atomic<uint64_t> g_budget_frame{0};
 std::atomic<int64_t> g_budget_spent_us{0};
 
+thread_local bool t_measured = false;  // this thread's last answer was the GPU's own count
 thread_local int t_wait = -1;  // 1 around the GetData of the engine's waiting read sub_826E7C98, -1 elsewhere
 
 bool Enabled() {
@@ -291,6 +299,7 @@ void CloseOpenLocked(bool broken) {
   if (r.seq.load(std::memory_order_relaxed) == g_rs.open_seq) {
     r.first.store(g_rs.open_first, std::memory_order_relaxed);
     r.count.store(g_rs.open_count, std::memory_order_relaxed);
+    r.scale.store(float(ResolutionScale().Factor()), std::memory_order_relaxed);
     r.state.store(broken || g_rs.open_broken ? kBroken : kClosed, std::memory_order_release);
   }
   g_rs.open_seq = 0;
@@ -343,10 +352,9 @@ void AfterDraw(plume::RenderCommandList* cmd, uint32_t index) {
 
 // A host sample count as the guest's: the scene renders below the guest's 720p (2/3 at 480p, 3/4 at 540p), so the
 // count is scaled by 1 / scale squared. Never 0 for a non-zero count (visible stays visible).
-uint32_t GuestCount(uint64_t host_samples) {
+uint32_t GuestCount(uint64_t host_samples, double f) {
   if (!host_samples)
     return 0;
-  const double f = double(ResolutionScale().Factor());
   const double k = f > 0.0 ? 1.0 / (f * f) : 1.0;
   return uint32_t(std::clamp(std::round(double(host_samples) * k), 1.0, double(0x7FFFFFFFu)));
 }
@@ -390,6 +398,7 @@ void CountRead(int reader, Outcome outcome) {
 struct Reply {
   uint32_t count = kVisible;
   bool no_result = false;  // S_FALSE, nothing written
+  bool measured = false;   // the GPU's own count
 };
 
 Reply Answer(uint32_t query) {
@@ -460,7 +469,7 @@ Reply Answer(uint32_t query) {
         if (QuerySlot* slot = FindQuerySlot(query, false))
           slot->last.store(sum ? 1 : 0, std::memory_order_relaxed);
         CountRead(reader, sum ? kGpuVisible : kGpuHidden);
-        return {GuestCount(sum), false};
+        return {GuestCount(sum, double(r.scale.load(std::memory_order_relaxed))), false, true};
       }
     }
     // Not written yet.
@@ -583,7 +592,8 @@ void Report() {
               "reads a frame; from the GPU {:.1f} visible + {:.1f} hidden a frame ({:.0f} % of the GPU answers hidden);"
               "{} ready by age in frames 0/1/2/3+: {}/{}/{}/{}, not ready {}/{}/{}/{}; late reads' issue before: {} "
               "written, {} not yet, {} none; waited {} times, {:.1f} ms; {:.1f} a frame asked again in the same frame; "
-              "{} issues inside a recorded command buffer (not answered from the GPU)",
+              "{} issues inside a recorded command buffer (not answered from the GPU); lens flares a frame: {:.1f} "
+              "measured, {:.1f} late (their last count), {:.1f} not measured yet",
               double(now - prev) / 1e6, frames, per_frame(begun), per_frame(draws), per_frame(reads),
               per_frame(outcome_total[kGpuVisible]), per_frame(outcome_total[kGpuHidden]),
               answered ? 100.0 * double(outcome_total[kGpuHidden]) / double(answered) : 0.0, readers, ready[0],
@@ -593,7 +603,19 @@ void Report() {
               st_waits.exchange(0, std::memory_order_relaxed),
               double(st_wait_us.exchange(0, std::memory_order_relaxed)) / 1000.0,
               per_frame(st_asked_again.exchange(0, std::memory_order_relaxed)),
-              st_recording.exchange(0, std::memory_order_relaxed));
+              st_recording.exchange(0, std::memory_order_relaxed),
+              per_frame(st_flares[0].exchange(0, std::memory_order_relaxed)),
+              per_frame(st_flares[1].exchange(0, std::memory_order_relaxed)),
+              per_frame(st_flares[2].exchange(0, std::memory_order_relaxed)));
+}
+
+// The samples of a pixel the engine's read divides by: its table (4, 2, 2, 2, 1) at the scene's mode (1). The renderer
+// draws one.
+uint32_t EngineSamples(const uint8_t* base) {
+  constexpr uint32_t kMode = 0x82E5DC38, kTable = 0x82E5DC50;
+  const uint32_t mode = LoadBE(base, kMode);
+  const uint32_t samples = mode < 5 ? LoadBE(base, kTable + mode * 4) : 1;
+  return samples >= 1 && samples <= 4 ? samples : 1;
 }
 
 void Install() {
@@ -610,6 +632,7 @@ void Install() {
 REX_EXTERN(__imp__sub_82228F58);
 REX_EXTERN(__imp__sub_82229158);
 REX_EXTERN(__imp__sub_826E7C98);
+REX_EXTERN(__imp__sub_82393998);
 
 // IDirect3DQuery9::Issue(query, flags) [sub_82228F58; DA2 sub_82624FB8]. Its direct callers call it through this hook
 // because tools/direct_calls.py sees its address here (post-codegen: python3 tools/direct_calls.py --redo).
@@ -654,12 +677,13 @@ BANJO_RENUT_HOOK_RAW(sub_82229158) {
     const Reply reply = Enabled() ? Answer(query) : Reply{};
     if (Enabled())
       Report();
+    t_measured = reply.measured;
     if (reply.no_result) {
       ctx.r3.u64 = 1;  // S_FALSE: not ready, nothing written
       return;
     }
     if (out && size >= 4)
-      *reinterpret_cast<uint32_t*>(base + out) = __builtin_bswap32(reply.count);
+      *reinterpret_cast<uint32_t*>(base + out) = __builtin_bswap32(reply.count * (t_wait == 1 ? EngineSamples(base) : 1));
     ctx.r3.u64 = 0;  // S_OK
     return;
   }
@@ -672,4 +696,20 @@ BANJO_RENUT_HOOK_RAW(sub_826E7C98) {
   t_wait = 1;
   __imp__sub_826E7C98(ctx, base);
   t_wait = saved;
+}
+
+// TMap<light, count>::Set(map, light, count) [sub_82393998], called only by the results' reader (sub_82392F28), right after
+// the read of that light's query: how much of a lamp is visible, for its lens flare. A count the GPU has not given yet is
+// the last one it gave (me1_flare_counts.h).
+BANJO_RENUT_HOOK_RAW(sub_82393998) {
+  if (Enabled()) {
+    static std::mutex mutex;
+    static me1::FlareCounts counts;
+    std::lock_guard<std::mutex> lock(mutex);
+    const uint32_t count = counts.Take(ctx.r3.u32, ctx.r4.u32, t_measured, ctx.r5.u32,
+                                       g_sa2_game_frames.load(std::memory_order_relaxed));
+    st_flares[t_measured ? 0 : count ? 1 : 2].fetch_add(1, std::memory_order_relaxed);
+    ctx.r5.u64 = count;
+  }
+  __imp__sub_82393998(ctx, base);
 }

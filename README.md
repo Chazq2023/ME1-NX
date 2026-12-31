@@ -363,7 +363,8 @@ To have A and B by position too, put `input_p1_a = "B"` and `input_p1_b = "A"` i
 **L + R + −** opens the port's own options at any time: shadow quality, the render resolution for handheld and TV (upscaled
 with FSR), FXAA on or off, dynamic resolution (down to 480p handheld / 540p docked when a scene is heavy), an **audio boost**
 (Medium +6 dB or High +10 dB, for the handheld's speakers; a limiter turns the loudest moments down instead of letting them
-crackle) and a frame-rate counter. **Save** writes your choices to `sdmc:/switch/me1-nx/me1.toml`.
+crackle) and a frame-rate counter. **Save** writes your choices to `sdmc:/switch/me1-nx/me1.toml`. **Logging** writes what the
+game is busy with to `logs/` on the SD card, at most 20 MB a session: leave it off unless you are looking into a problem.
 
 ## FAQ
 
@@ -420,7 +421,7 @@ Any Switch that runs Atmosphère should work. Docked mode renders at a higher re
 | Films are black but can be heard, or menus have no text | Expected at the first start: do [step 7](#7-after-the-first-start-the-games-own-shaders-once). |
 | Black or missing graphics in the game | The shader files must come from the same build as `me1.nro` (step 6 copies them together). Then step 7 again. |
 | A DLC is missing in the game | Check that `sdmc:/switch/me1-nx/me1/0000000000000000/4D5307E8/` holds both `00000002/` and `Headers/00000002/`. |
-| Anything else | Put `log_to_file = true` in `sdmc:/switch/me1-nx/me1.toml`, make it happen again, and open an issue with the newest file from `sdmc:/switch/me1-nx/logs/` and your disc's media ID. After a crash, add `logs/rex/rex_crash.log`, which is always written. |
+| Anything else | Turn on **Logging** in the options (**L + R + −**, then Save), make it happen again, turn it off, and open an issue with the newest file from `sdmc:/switch/me1-nx/logs/` and your disc's media ID. After a crash, add `logs/rex/rex_crash.log`, which is always written. |
 
 ## Contributing
 

@@ -30,6 +30,7 @@
 #include <rex/ui/keybinds.h>
 
 #include "cpu/sa2_enhancements.h"
+#include "me1_logging.h"
 #include "me1_options_menu.h"
 #include "me1_switch_save.h"
 #include "me/sa2_render_mode.h"
@@ -157,12 +158,13 @@ class Me1App : public rex::ReXApp {
            // A release writes no logs and measures nothing. To look for a problem, me1.toml: log_to_file = true (the log),
            // and as needed switch_profile_report (threads, every 10 s), me1_diag_spike_threads (what every thread did in a
            // long frame), renut_gpu_profile = 10 with banjo_renut_diag_gpu_shaders (GPU time per pass and shader).
-           // LOG=1 bash tools/mac/build_switch.sh makes a test build, with the first of them and me1_diag_tick on.
+           // The options menu's "Logging" (me1_logging.cpp) turns on the log and most of these while the game runs;
+           // LOG=1 bash tools/mac/build_switch.sh makes a test build, which has it on from the start.
 #if defined(ME1_TEST_LOG)
-           "log_to_file = true\nme1_diag_tick = true\nme1_diag_spike_threads = true\ninput_diag_triggers = true\n"
-#else
-           "log_to_file = false\n"
+           "me1_logging = true\n"
 #endif
+           // At most four files of 5 MB a session.
+           "log_to_file = false\nlog_max_files = 3\n"
            "switch_profile_report = false\n"
            // A and B as the Switch names them (the Switch's A confirms, as the 360's A); X and Y stay by position.
            "input_p1_a = \"A\"\ninput_p1_b = \"B\"\ninput_p2_a = \"A\"\ninput_p2_b = \"B\"\n"
@@ -220,12 +222,10 @@ class Me1App : public rex::ReXApp {
     sa2::enh::Resolve();
     REXLOG_INFO("[me1] Mass Effect (4D5307E8, version 0.0.0.21) on Renut; game hooks {}; built {} {}",
                 RENUT_GAME_HOOKS ? "on" : "OFF (no guest function taken over)", __DATE__, __TIME__);
-#if defined(ME1_BUILD_STAMP)
-    REXLOG_INFO("[me1] build stamp {}", ME1_BUILD_STAMP);
-#else
-    REXLOG_INFO("[me1] build stamp: none (not a build script build)");
-#endif
+    me1::logging::Header();
   }
+
+  void OnConfigLoaded() override { me1::logging::AtStart(); }
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
 #if REX_PLATFORM_SWITCH

@@ -6,6 +6,8 @@
 // collection and had the SD card busy: an area going, the next one coming.
 #include "me1_tick.h"
 
+#include "me1_logging.h"
+
 #include <string>
 
 #include <fmt/format.h>
@@ -119,7 +121,7 @@ REX_HOOK_RAW(sub_82215080) {
   const double usual = std::min(work - s.ms[kLoading] - s.ms[kBlocking] - s.ms[kPurge] - s.ms[kGc], kUsualMost);
   s.usual = std::max(usual, s.usual + (usual - s.usual) * 0.1);
   static const bool tell = REXCVAR_GET(me1_diag_tick);
-  if (tell) Tell(s, work);
+  if (tell || me1::logging::On()) Tell(s, work);
 }
 
 // UBOOL UObject::ProcessAsyncLoading(UBOOL bUseTimeLimit, FLOAT seconds) [sub_8231BAD0]
