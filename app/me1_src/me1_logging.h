@@ -12,11 +12,15 @@ inline std::atomic<bool> g_on{false};
 // Whether the measurements that only a log needs are made.
 inline bool On() { return g_on.load(std::memory_order_relaxed); }
 
+// Whether the stacks of the game's thread are recorded too (logs/rex/, ~10 MB; it makes small stutters of its own). Only
+// for this session.
+bool Detailed();
+
 // Once the configuration is read, before the SDK opens its log: me1_logging = true logs from the start.
 void AtStart();
 
 // The options menu's Save, on the UI thread. False (and why) when the log could not be opened.
-bool Set(bool on, std::string& error);
+bool Set(bool on, bool detailed, std::string& error);
 
 // The log's first lines: what is running, with which settings.
 void Header();

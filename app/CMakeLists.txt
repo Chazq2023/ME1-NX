@@ -51,6 +51,7 @@ set(MGR_SOURCES
     me1_src/me1_frame_diag.cpp
     me1_src/me1_options_menu.cpp
     me1_src/me1_logging.cpp
+    me1_src/me1_native_bones.cpp
     me1_src/me1_native_cpu.cpp
     me1_src/me1_tick.cpp
     me1_src/me1_skeletons.cpp

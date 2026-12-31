@@ -139,6 +139,7 @@ struct Choices {
   bool fxaa = true;        // me2_renut_fxaa
   int32_t boost_db = 0;    // audio_boost_db
   bool logging = false;    // me1_logging
+  bool detailed = false;   // with the stacks: this session only
 
   static Choices Current() {
     Choices c;
@@ -150,6 +151,7 @@ struct Choices {
     c.fxaa = REXCVAR_GET(me2_renut_fxaa);
     c.boost_db = int32_t(std::lround(REXCVAR_GET(audio_boost_db)));
     c.logging = me1::logging::On();
+    c.detailed = me1::logging::Detailed();
     return c;
   }
 
@@ -297,7 +299,7 @@ class FrameCounterDialog final : public rex::ui::ImGuiDialog {
       // A log is being written to the SD card.
       if (me1::logging::On()) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), " LOG");
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), me1::logging::Detailed() ? " LOG+" : " LOG");
       }
     } else {
       ImGui::TextUnformatted("-- fps");
@@ -412,9 +414,14 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
     Choice("Shown##fps", choices_.fps, button, [&] { choices_.fps = true; });
 
     Row("Logging", label_width);
-    Choice("Off##logging", !choices_.logging, button, [&] { choices_.logging = false; });
+    Choice("Off##logging", !choices_.logging, button, [&] { choices_.logging = choices_.detailed = false; });
     ImGui::SameLine();
-    Choice("On##logging", choices_.logging, button, [&] { choices_.logging = true; });
+    Choice("On##logging", choices_.logging && !choices_.detailed, button, [&] {
+      choices_.logging = true;
+      choices_.detailed = false;
+    });
+    ImGui::SameLine();
+    Choice("Detailed##logging", choices_.detailed, button, [&] { choices_.logging = choices_.detailed = true; });
 
     ImGui::Spacing();
     PushFont(small_font);
@@ -423,8 +430,8 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
     ImGui::TextUnformatted(
         "FXAA off: a little faster and sharper, with more jagged edges. Dynamic resolution drops to 480p handheld / "
         "540p TV only while the GPU cannot keep 30 fps. Audio boost: Medium +6 dB, High +10 dB; the loudest moments "
-        "are turned down a little instead of crackling. Logging writes to the SD card (logs folder) what the game is "
-        "busy with: only for looking into a problem.");
+        "are turned down a little instead of crackling. Logging: notes on the SD card (logs) for "
+        "looking into a problem; Detailed adds 10 MB and small stutters, until the game ends.");
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
     if (!error_.empty())
@@ -493,8 +500,8 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
   // not be written: the choices still apply for this session.
   bool Save() {
     std::string log_error;
-    if (!me1::logging::Set(choices_.logging, log_error)) {
-      choices_.logging = false;
+    if (!me1::logging::Set(choices_.logging, choices_.detailed, log_error)) {
+      choices_.logging = choices_.detailed = false;
       error_ = "no log: " + log_error;
       return false;
     }
@@ -516,7 +523,7 @@ class OptionsDialog final : public rex::ui::ImGuiDialog {
                 "frame rate {}, logging {}; {}",
                 choices_.shadow ? "low" : "normal", choices_.handheld, choices_.docked, choices_.fxaa ? "on" : "off",
                 choices_.dynamic ? "on" : "off", boost_name, choices_.fps ? "shown" : "hidden",
-                choices_.logging ? "on" : "off", written ? "written to " + g_config_path.string() : "NOT written: " + error);
+                choices_.detailed ? "detailed" : choices_.logging ? "on" : "off", written ? "written to " + g_config_path.string() : "NOT written: " + error);
     error_ = written ? std::string() : error;
     return written;
   }

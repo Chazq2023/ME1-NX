@@ -96,6 +96,15 @@ PLACES = [
      'const uint32_t p = {r10}.u32, p1 = SAFE(p, {r28}.u32), a = REX_LOAD_U32(p1), q0 = REX_LOAD_U32(p1 + 4), '
      'q = OF(p, q0), q1 = SAFE(q, {r28}.u32), b = REX_LOAD_U32(q1); FETCH(a + 60); FETCH(a + 212); FETCH(b + 60); FETCH(b + 212); '
      'FETCH(b + 260);'),
+    # ME1-NX (2026-12-31). A Scaleform movie's list of what is on the screen, advanced from the last to the first (+4 of each
+    # entry: the object, whose +148 and +168 are read next): two ahead the object, one ahead its own list (+156, of a clip).
+    ('82BBDC78', '82BBDCA4', 'lwz r11,4(r31)',
+     'const uint32_t list = {r11}.u32, i = {r30}.u32; '
+     'const uint32_t a = REX_LOAD_U32(list + 8 * (i - (2u & uint32_t((1 - int32_t(i)) >> 31))) + 4); FETCH(a); FETCH(a + 128); '
+     'const uint32_t b = REX_LOAD_U32(list + 8 * (i - (1u & uint32_t((0 - int32_t(i)) >> 31))) + 4), b1 = SAFE(b, list), '
+     'c = REX_LOAD_U32(b1 + 156); FETCH(c);'),
+    # FMallocXenon::Malloc: a run of free blocks is used up, the next one of its size is read by the next call.
+    ('82211610', None, 'lwz r10,0(r10)', 'FETCH({r10}.u32);'),
 ]
 
 

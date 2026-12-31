@@ -1,9 +1,13 @@
-// ME1-NX (2026-12-31): how often a character nobody sees takes a new pose.
+// ME1-NX (2026-12-31): how often a character takes a new pose.
 //
 // The game's skeletal meshes have Unreal's bUpdateSkelWhenNotRendered on, all of them: bodies, heads, hair, weapons, of
-// everyone in the levels that are loaded, get new bones every frame, seen or not. On the Citadel that is a crowd behind
-// walls (70 to 86 % of what the game asks the GPU about is hidden). me1_skeletons.cpp says which of them may wait; here is
-// whose turn it is and how much time each is behind (its face and sounds go by the time a pose update is given).
+// everyone in the levels that are loaded, get new bones every frame, seen or not, near or a few pixels high. On the
+// Citadel that is a crowd: ~120 skeletons, 8 ms of every frame (run 24). me1_skeletons.cpp says how often whose pose is
+// worth it; here is whose turn it is and how much time each is behind (its face and sounds go by the time a pose update is
+// given).
+//
+// The turn is the actor's, not the skeleton's: a head hangs on the bones of its body, and with a turn of its own it would
+// shake on the neck.
 #pragma once
 
 #include <array>
@@ -13,52 +17,87 @@ namespace me1 {
 
 class PoseRate {
  public:
-  explicit PoseRate(uint32_t every) : every_(every) {}
+  struct Actor {
+    uint32_t actor = 0, tick = 0;
+    uint32_t every = 1;                // this tick: a pose every so many
+    uint8_t kind = 0;                  // the caller's: why
+    float radius = 0.0f, now = 0.0f;   // the largest of its skeletons, in its last tick and so far in this one
+    bool tied = false, tied_now = false;  // one of them has to take every pose
+  };
 
   void NextTick() { ++tick_; }
+  uint32_t Tick() const { return tick_; }
 
-  // A tick of `component`, `seconds` long, that may wait: whether it does. One of `every` does not.
-  bool Wait(uint32_t component, float seconds) {
-    if (every_ < 2) return false;
-    Entry& e = entries_[Slot(component)];
-    if (e.component != component) {
-      if (e.component && tick_ - e.tick < kForgotten) return false;  // another one's: this one gets every pose
-      e = {component, tick_, Mix(component) % every_, 0.0f};         // not all in the same frame
-    } else if (tick_ - e.tick >= kForgotten) {
-      e.seconds = 0.0f;
+  // The actor of a skeleton that ticks. At its first one in a tick `decide(actor)` says how often it takes a pose; nullptr
+  // when there is no room for it: every pose then.
+  template <class Decide>
+  Actor* Of(uint32_t actor, Decide&& decide) {
+    Actor* const place = Find(actors_, actor, &Actor::actor);
+    if (!place) return nullptr;
+    Actor& a = *place;
+    if (a.actor != actor) {
+      a = {};
+      a.actor = actor;
+      a.tied = true;  // until all of its skeletons have been seen once
+    } else if (a.tick != tick_) {
+      const bool known = tick_ - a.tick < kForgotten;
+      a.radius = a.now, a.tied = a.tied_now || !known;
+    } else {
+      return &a;
     }
-    e.tick = tick_;
-    if (++e.waited >= every_) {
-      e.waited = 0;
-      return false;
-    }
-    e.seconds += seconds;
+    a.tick = tick_, a.now = 0.0f, a.tied_now = false;
+    a.every = a.tied ? 1 : decide(a);
+    return &a;
+  }
+
+  // Whether the actor's skeletons go without a new pose this tick.
+  bool Waits(const Actor& a) const { return a.every > 1 && (tick_ + (Hash(a.actor) >> 12)) % a.every != 0; }
+
+  // `component` goes without one for a tick of `seconds`; false when there is no room to remember it: it must not then.
+  bool Owe(uint32_t component, float seconds) {
+    Debt* const d = Find(debts_, component, &Debt::component);
+    if (!d) return false;
+    if (d->component != component || tick_ - d->tick >= kForgotten) *d = {component, tick_, 0.0f};
+    d->tick = tick_;
+    d->seconds += seconds;
     return true;
   }
 
   // The time the pose of `component` is behind, now made up for.
   float Behind(uint32_t component) {
-    Entry& e = entries_[Slot(component)];
-    if (e.component != component) return 0.0f;
-    const float seconds = tick_ - e.tick < kForgotten ? e.seconds : 0.0f;
-    e.seconds = 0.0f;
+    Debt* const d = Find(debts_, component, &Debt::component);
+    if (!d || d->component != component) return 0.0f;
+    const float seconds = tick_ - d->tick < kForgotten ? d->seconds : 0.0f;
+    d->seconds = 0.0f;
     return seconds;
   }
 
  private:
-  static constexpr uint32_t kForgotten = 8;  // ticks without a word: gone, seen again, or another object at the address
+  static constexpr uint32_t kForgotten = 8;  // ticks without a word: gone, or another object at the address
+  static constexpr uint32_t kActors = 1024, kDebts = 2048;
 
-  struct Entry {
-    uint32_t component = 0, tick = 0, waited = 0;
+  struct Debt {
+    uint32_t component = 0, tick = 0;
     float seconds = 0.0f;
   };
 
-  static uint32_t Mix(uint32_t v) { return ((v >> 4) * 0x9E3779B1u) >> 7; }
-  static uint32_t Slot(uint32_t v) { return (((v >> 4) * 0x9E3779B1u) >> 20) & 4095; }
+  static uint32_t Hash(uint32_t v) { return ((v >> 4) * 0x9E3779B1u) >> 8; }
 
-  const uint32_t every_;
+  // Its entry, or the first of its places that is free or forgotten.
+  template <class Table, class Key>
+  typename Table::value_type* Find(Table& table, uint32_t object, Key key) {
+    typename Table::value_type* room = nullptr;
+    for (uint32_t i = 0; i < 4; ++i) {
+      auto& e = table[(Hash(object) + i) & (table.size() - 1)];
+      if (e.*key == object) return &e;
+      if (!room && (e.*key == 0 || tick_ - e.tick >= kForgotten)) room = &e;
+    }
+    return room;
+  }
+
   uint32_t tick_ = kForgotten;
-  std::array<Entry, 4096> entries_{};
+  std::array<Actor, kActors> actors_{};
+  std::array<Debt, kDebts> debts_{};
 };
 
 }  // namespace me1

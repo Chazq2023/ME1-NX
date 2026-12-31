@@ -145,6 +145,8 @@ Slot g_slots[kMaxThreads];
 // sampled (6 of 26 stutters without one), and rewriting rex_stacks.log each minute held the whole game for 300-390 ms.
 bool g_hitches_only = false;
 int g_stacks_top = 0;  // switch_profile_stacks_top, read once at the start of sampling
+// ME1-NX (2026-12-31): RexSwitchPerfRecordStacks, the stack sampler begun and ended while the game runs.
+std::atomic<bool> g_record{false};
 // me2-nx-deko (2026-11-07): switch_profile_stacks_always, name substrings of threads always in the focus set (a thread
 // that stalls by waiting uses no CPU and never made the busiest list), and how many threads the set holds.
 std::vector<std::string> g_stacks_always;
@@ -1174,7 +1176,7 @@ void ProfilerMain(void*) {
   // sa2-nx (2026-10-08): the report file only with the title's cvar switch_profile_report on (read by name like the
   // one above; a title without it keeps the report). Off, nothing is written to logs/rex/ and nothing is sampled; the
   // overlay's FPS and resolution keep going.
-  const bool report = rex::cvar::GetFlagByName("switch_profile_report") != "false";
+  bool report = rex::cvar::GetFlagByName("switch_profile_report") != "false";
   {
     const std::string top = rex::cvar::GetFlagByName("switch_profile_stacks_top");
     g_stacks_top = std::max(0, std::min(16, std::atoi(top.c_str())));
@@ -1211,18 +1213,21 @@ void ProfilerMain(void*) {
   for (unsigned i = 0; i < kCounterCount; ++i) {
     counters_last[i] = g_counters[i].load(std::memory_order_relaxed);
   }
-  if (report) RexSwitchEnsureLogDir();
-  if (FILE* f = report ? std::fopen(ReportPath().c_str(), "w") : nullptr) {
-    std::fprintf(f, "image 0x%016" PRIx64 ", code up to 0x%016" PRIx64 "\n\n", g_base,
-                 g_text_hi);
-    std::fprintf(f, "Stack sampling: %s\n", sample_stacks ? "active (1 ms)" : "disabled");
-    const FpcrCost fpcr = MeasureFpcrCost(tick_freq);
-    std::fprintf(f,
-                 "FPCR on this CPU (per access, loop overhead taken off): read %.1f ns, write of the same value "
-                 "%.1f ns, write that toggles the flush mode %.1f ns (one cycle is 0.98 ns at 1020 MHz)\n",
-                 fpcr.read_ns, fpcr.write_same_ns, fpcr.write_toggle_ns);
-    std::fclose(f);
-  }
+  const auto begin_report = [&] {
+    RexSwitchEnsureLogDir();
+    if (FILE* f = std::fopen(ReportPath().c_str(), "w")) {
+      std::fprintf(f, "image 0x%016" PRIx64 ", code up to 0x%016" PRIx64 "\n\n", g_base,
+                   g_text_hi);
+      std::fprintf(f, "Stack sampling: %s\n", sample_stacks ? "active (1 ms)" : "disabled");
+      const FpcrCost fpcr = MeasureFpcrCost(tick_freq);
+      std::fprintf(f,
+                   "FPCR on this CPU (per access, loop overhead taken off): read %.1f ns, write of the same value "
+                   "%.1f ns, write that toggles the flush mode %.1f ns (one cycle is 0.98 ns at 1020 MHz)\n",
+                   fpcr.read_ns, fpcr.write_same_ns, fpcr.write_toggle_ns);
+      std::fclose(f);
+    }
+  };
+  if (report) begin_report();
 
   // The console overlays read from SaltyNX's shared memory. That is already running from second
   // zero (see the warm-up loop above); only the normal loop continues here.
@@ -1235,8 +1240,32 @@ void ProfilerMain(void*) {
 
   size_t rr = 0;
   size_t mode_index = 0;
+  const bool configured = sample_stacks;  // the configuration has it on: the title's switch changes nothing
   while (true) {
     __real_svcSleepThread(sample_stacks ? kSampleIntervalNs : kPassiveIntervalNs);
+
+    // ME1-NX (2026-12-31): begun or ended by the title (RexSwitchPerfRecordStacks): the busiest thread and the game's own,
+    // whole stacks, not only those of the stutters.
+    if (const bool record = g_record.load(std::memory_order_acquire); !configured && record != sample_stacks) {
+      if (record) {
+        if (!g_samples) g_samples = new (std::nothrow) Sample[kMaxSamples];
+        if (g_samples) {
+          g_sample_count = 0;
+          g_hitches_only = false;
+          g_stacks_top = std::max(g_stacks_top, 1);
+          sample_stacks = report = true;
+          begin_report();
+          Report(1, tick_freq, counters_last, "startup");
+        } else {
+          g_record.store(false, std::memory_order_release);
+        }
+      } else {
+        const u64 end = armGetSystemTick();
+        Report(end - report_start, tick_freq, counters_last, kModes[mode_index].name);
+        sample_stacks = report = false;
+      }
+      report_start = armGetSystemTick();
+    }
 
     // me2-nx-deko (2026-10-31, switch_profile_stacks_top): with a focus set (the busiest threads of the last report)
     // every one of them is sampled at each tick; before the first report (no set yet), and without it, one thread of all
@@ -1339,6 +1368,11 @@ __attribute__((constructor(102))) void StartProfiler() {
 }  // namespace
 
 extern "C" {
+
+// ME1-NX (2026-12-31): the stack sampler on or off while the game runs, for a title's own switch: which code its threads
+// are in, every 1 ms, into logs/rex/ (rex_profile.log, rex_stacks.log: ~10 MB, written every 10 s, which holds the game for
+// 80 to 90 ms).
+void RexSwitchPerfRecordStacks(bool on) { g_record.store(on, std::memory_order_release); }
 
 Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, void* stack_mem,
                            size_t stack_sz, int prio, int cpuid) {

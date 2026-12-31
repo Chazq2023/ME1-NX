@@ -8,8 +8,11 @@
 //     banjo_renut_diag_gpu_shaders);
 //   - [input]: each time ZL was let go.
 // Off (a release's default): no file, none of these. The choice is me1_logging in me1.toml, so it also holds for the next
-// start, whose log then has the start-up too. The stack sampler stays with me1.toml (switch_profile_stacks): it makes
-// stutters of its own.
+// start, whose log then has the start-up too.
+//
+// Detailed: On, and the stack sampler (sdk/src/ui/switch_perf.cpp): in which of the game's functions its thread is, every
+// millisecond, for tools that say what a place in the game spends its time on. It makes stutters of its own (80 to 90 ms
+// every 10 s) and writes ~10 MB, so it is not kept: the next start has On.
 #include "me1_logging.h"
 
 #include <filesystem>
@@ -17,6 +20,7 @@
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/platform.h>
 
 #include "renut_engine/gpu/banjo_renut_tuning.h"
 
@@ -35,9 +39,15 @@ REXCVAR_DECLARE(bool, me1_dynamic_resolution);
 REXCVAR_DECLARE(bool, me2_renut_fxaa);
 REXCVAR_DECLARE(double, renut_gpu_profile);
 
+#if REX_PLATFORM_SWITCH
+extern "C" void RexSwitchPerfRecordStacks(bool on);  // sdk/src/ui/switch_perf.cpp
+#endif
+
 namespace me1::logging {
 
 namespace {
+
+bool g_detailed = false;  // the UI thread's
 
 void Measure(bool on) {
   // A number of seconds from me1.toml stays; 0 is off.
@@ -48,16 +58,7 @@ void Measure(bool on) {
   g_on.store(on, std::memory_order_relaxed);
 }
 
-}  // namespace
-
-void AtStart() {
-  if (!REXCVAR_GET(me1_logging))
-    return;
-  rex::cvar::SetFlagByName("log_to_file", "true");  // the SDK opens the file
-  Measure(true);
-}
-
-bool Set(bool on, std::string& error) {
+bool SetLog(bool on, std::string& error) {
   if (on == On())
     return true;
   if (on) {
@@ -73,6 +74,31 @@ bool Set(bool on, std::string& error) {
     rex::StopFileLog();
   }
   return true;
+}
+
+}  // namespace
+
+void AtStart() {
+  if (!REXCVAR_GET(me1_logging))
+    return;
+  rex::cvar::SetFlagByName("log_to_file", "true");  // the SDK opens the file
+  Measure(true);
+}
+
+bool Detailed() { return g_detailed; }
+
+bool Set(bool on, bool detailed, std::string& error) {
+  if (on && !SetLog(true, error))
+    return false;
+  detailed = detailed && on;
+  if (detailed != g_detailed) {
+    g_detailed = detailed;
+#if REX_PLATFORM_SWITCH
+    RexSwitchPerfRecordStacks(detailed);
+#endif
+    REXLOG_INFO("[me1] the stacks of the game's thread: {}", detailed ? "recorded from here, logs/rex" : "no longer recorded");
+  }
+  return on || SetLog(false, error);
 }
 
 void Header() {

@@ -164,7 +164,7 @@ at 960x540; the cutscene into the Citadel 29.8 to 29.9 fps at 853x480):
 
 With the GPU on time, run 23's Citadel still had 30 to 47 of 300 frames over 34 ms, by the game's own thread: 12.7 to 14.9 ms
 of actors and 7 to 8.4 of the world a frame, a collection of 14 to 20 ms every 3 to 10 s, streaming. What that led to
-(2026-12-31, not measured on the console yet):
+(2026-12-31):
 
 - **One frame in hand** (`me1_frame_in_hand`, `me1_frame_pacing.cpp`, `me1_frame_queue.h`). The 30 fps cap was a timer of its
   own, not the screen's refresh (`banjo_display_sync` never started with `me2_fps_limit` on), and an image was shown as soon
@@ -172,20 +172,35 @@ of actors and 7 to 8.4 of the world a frame, a collection of 14 to 20 ms every 3
   before it (swap interval 2), and the game may go on 2.5 refreshes before that place: a frame of 40 to 48 ms between
   shorter ones is not seen. `tools/tests/frame_queue` has the model it was sized with; the price is 7 to 15 ms of input lag.
   `[display]` in the log has how many images were shown for 2, 3, 4 refreshes; the frame counter counts those images.
+  Run 24, the Presidium's walkway at 960x540: every image for two refreshes where the game keeps up, and 5 to 20 of 290 for
+  three (29.0 to 29.8 fps) where 67 to 112 of the game's own frames were over 33.3 ms.
 - **Characters out of sight** (`me1_unseen_pose_every`, `me1_skeletons.cpp`, `me1_pose_rate.h`). Every skeletal mesh has
   Unreal's `bUpdateSkelWhenNotRendered` on, so everyone in the loaded levels got new bones every frame: a quarter of the
   thread's work in run 19's stacks. A mesh not rendered for a second, farther than 15 m, without root motion or physics
   takes a new pose every third frame; its animations' time and notifies go on. `[skeletons]` counts them.
 
+Run 24 on what is left there: the game's thread needs 32 to 33 ms a frame on average (actors 15 to 17, of which ~120
+skeletons 8; the world 7 to 10; the HUD 4), so any burst shows. A third of the skeletons are out of sight; only 19 to 28 of
+them kept their pose. Then (2026-12-31, not measured on the console yet):
+
+- **Small characters every second frame** (`me1_small_pose_every`, `me1_small_pose_size`: a person 20 m away), and those out
+  of sight within 15 m too. The turn is the actor's now, for all of its skeletons: a head hangs on its body's bones. Where a
+  character stands is still new in every frame.
+- **The bones natively** (`me1_native_bones`, `me1_bones.h`): ComposeSkeleton and the matrices for the GPU, the same bits.
+- **Memory asked for ahead**, as for the actors (`tools/fetch_ahead.py`): the next skeleton's component, mesh, bones and
+  animation nodes while one ticks (`Ahead` in `me1_skeletons.cpp`; in run 19's stacks 29 % of the tick's own samples were on
+  its first look at the mesh), a physics asset's bodies, the display list of a HUD movie, the next run of free blocks.
+
 The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
 `[masked-depth]` says how many leaves' draws go the new way.
 
 A release writes no log until "Logging" is turned on in the options menu (`me1_logging`, `me1_logging.cpp`: the log, `[tick]`,
-`[spike]`, `[input]` and the GPU's time by pass and pixel shader, from that moment on, no restart). The stack sampler and the
-other diagnostics are only in `me1.toml`. The log has a `[gc]` line a collection and a `[glyphs]` line a font.
+`[spike]`, `[input]` and the GPU's time by pass and pixel shader, from that moment on, no restart). "Detailed" is that and the
+stack sampler, whole stacks of the game's thread into `logs/rex/`, until the game ends. The other diagnostics are only in
+`me1.toml`. The log has a `[gc]` line a collection and a `[glyphs]` line a font.
 
 `tools/tests/native_cpu`: `native_test.py` runs the game's own code (in an interpreter) and the native file on the same
-memory and compares; `planted.py` checks that it notices mistakes; `gc_threads.sh` is the collection's threads on a heap of
+memory and compares (`--only bones`: the skeletons); `planted.py` checks that it notices mistakes; `gc_threads.sh` is the collection's threads on a heap of
 the game's size, with ThreadSanitizer too.
 
 ## Looking into a frame

@@ -365,6 +365,7 @@ with FSR), FXAA on or off, dynamic resolution (down to 480p handheld / 540p dock
 (Medium +6 dB or High +10 dB, for the handheld's speakers; a limiter turns the loudest moments down instead of letting them
 crackle) and a frame-rate counter. **Save** writes your choices to `sdmc:/switch/me1-nx/me1.toml`. **Logging** writes what the
 game is busy with to `logs/` on the SD card, at most 20 MB a session: leave it off unless you are looking into a problem.
+**Detailed** adds which of the game's code is running (about 10 MB, and a small stutter every 10 s) until you quit.
 
 ## FAQ
 
