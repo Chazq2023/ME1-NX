@@ -307,6 +307,8 @@ def names_case(rnd, lib):
         s_ = u32(g[3]); n = 0
         while m.load(s_ + 2 * n, 2): n += 1
         e = m.alloc(18 + 2 * n); m.w(e, g[4]); m.w(e + 12, g[6]); m.m[e + 16:e + 18 + 2 * n] = m.m[s_:s_ + 2 * n + 2]; g[3] = e
+    lib.forget_names()
+    fixed = {}   # texts among the constants of the program, which stay where they are and as they are
     count = {id(ONE): 0, id(TWO): 0}
     def index(g, f, m): g[3] = count[id(m)]; count[id(m)] += 1
     names = HEAP + 0x300000
@@ -314,8 +316,15 @@ def names_case(rnd, lib):
     for m in (ONE, TWO): m.w(0x82EC2608, names)
     done = 0
     for _ in range(120):
-        t = text(); args = (HEAP + 0x3F0000, HEAP + 0x3F0010, rnd.choice((0, 0, 0, 5)), rnd.choice((0, 1, 1, 2)), rnd.choice((0, 1, 1)))
-        for m in (ONE, TWO): put(m, HEAP + 0x3F0010, t)
+        t = text(); at = HEAP + 0x3F0010
+        if rnd.random() < 0.6:
+            if t not in fixed:   # few places of the native table for all of them
+                a = 0x82100000 + 0x2200 * len(fixed)
+                while ((a >> 1) ^ (a >> 12)) & 0xFFF not in range(0x700, 0x704): a += 2
+                fixed[t] = a
+            at = fixed[t]
+        args = (HEAP + 0x3F0000, at, rnd.choice((0, 0, 0, 5)), rnd.choice((0, 1, 1, 2)), rnd.choice((0, 1, 1)))
+        for m in (ONE, TWO): put(m, at, t)
         compare(lib, 0x82389648, args, stubs, 'names %r' % t); done += 1
     return done, count[id(ONE)]
 

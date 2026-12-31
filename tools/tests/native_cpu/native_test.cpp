@@ -52,6 +52,7 @@ extern "C" int native(uint32_t address, uint8_t* base, PPCContext* ctx) {
   }
   return 0;
 }
+extern "C" void forget_names() { g_names.Forget(); }
 extern "C" int gc_threads() { return g_gc.Threads(); }
 
 // The packer that remembers which sizes did not fit against one that never placed anything before, at every step, on

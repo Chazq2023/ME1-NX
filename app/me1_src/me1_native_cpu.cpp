@@ -460,13 +460,13 @@ REX_HOOK_RAW(sub_82210970) {
 
 // void FName::Init(FName* out, const wchar_t* text, int number, EFindName find, UBOOL split) [sub_82389648]. `find`: 0
 // only look, 1 add when it is not there, 2 also take over the text's capitals.
+static me1::NameLookup g_names;
 REX_HOOK_RAW(sub_82389648) {
-  static me1::NameLookup names;
   constexpr uint32_t kReady = 0x82EC52B0u;
   constexpr me1::NameLookup::Tables kTables{0x82E97C98u, 0x82E98098u};
   if (REXCVAR_GET(me1_native_lookups) && ctx.r6.u32 != 2 && Load(base, kReady)) {
     uint32_t number = ctx.r5.u32, entry = 0;
-    const auto answer = names.Find(base, kTables, ctx.r4.u32, ctx.r7.u32 == 1, number, entry);
+    const auto answer = g_names.Find(base, kTables, ctx.r4.u32, ctx.r7.u32 == 1, number, entry);
     const bool found = answer == me1::NameLookup::kFound;
     if (found || (answer == me1::NameLookup::kNotFound && ctx.r6.u32 == 0)) {
       const uint32_t out = ctx.r3.u32;

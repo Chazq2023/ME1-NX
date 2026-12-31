@@ -58,6 +58,31 @@ class NameLookup {
   // `number`, `split`: the game's third and fifth argument. On kFound `entry` is the name's entry and `number` the
   // number to store with it. kAskTheGame: a case left to the game's code.
   Answer Find(const uint8_t* base, const Tables& t, uint32_t text, bool split, uint32_t& number, uint32_t& entry) {
+    // Most are asked for with a text of the program's own constants, the same few hundred every frame: its address is
+    // enough then. (Only texts that end in no digit: `split` and `number` make no difference to those.)
+    std::atomic<uint64_t>* const constant =
+        text - kConstants < kConstantsSize ? &by_text_[((text >> 1) ^ (text >> 12)) & (kByText - 1)] : nullptr;
+    if (constant) {
+      const uint64_t k = constant->load(std::memory_order_relaxed);
+      if (uint32_t(k >> 32) == text) {
+        entry = uint32_t(k);
+        return kFound;
+      }
+    }
+    bool plain = false;
+    const Answer answer = FindText(base, t, text, split, number, entry, plain);
+    if (constant && answer == kFound && plain) constant->store(uint64_t(text) << 32 | entry, std::memory_order_relaxed);
+    return answer;
+  }
+
+  // For the test, whose memory starts anew.
+  void Forget() {
+    for (auto& k : by_text_) k.store(0, std::memory_order_relaxed);
+  }
+
+ private:
+  Answer FindText(const uint8_t* base, const Tables& t, uint32_t text, bool split, uint32_t& number, uint32_t& entry,
+                  bool& plain) {
     uint16_t name[kLongest + 1];
     uint32_t length = 0;
     for (;; ++length) {
@@ -65,6 +90,7 @@ class NameLookup {
       if (!(name[length] = GuestU16(base, text + length * 2))) break;
     }
     if (!length) return kAskTheGame;
+    plain = name[length - 1] < '0' || name[length - 1] > '9';
     if (split && number == 0) {
       // "Name_12" is the name "Name" with the number 12 + 1, unless the digits begin with a needless 0.
       uint32_t digits = length;
@@ -100,8 +126,9 @@ class NameLookup {
     return kNotFound;
   }
 
- private:
-  static constexpr uint32_t kLongest = 127, kKnown = 1u << 14;
+  static constexpr uint32_t kLongest = 127, kKnown = 1u << 14, kByText = 1u << 12;
+  // The read-only constants of the program (from the start of the image to its code).
+  static constexpr uint32_t kConstants = 0x82000000u, kConstantsSize = 0x00210000u;
 
   // [sub_82210000]
   static uint32_t Capital(uint32_t c) {
@@ -123,6 +150,7 @@ class NameLookup {
   }
 
   std::atomic<uint64_t> known_[kKnown] = {};
+  std::atomic<uint64_t> by_text_[kByText] = {};
 };
 
 }  // namespace me1

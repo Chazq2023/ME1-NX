@@ -36,6 +36,8 @@ MISTAKES = (   # part, file, what is there, what is put in its place
     ('names', NAMES, "|| n == 1)) {", ")) {"),
     ('names', NAMES, 'if (c == 255) return 159;', ''),
     ('names', NAMES, 'number = v + 1;', 'number = v;'),
+    ('names', NAMES, 'answer == kFound && plain)', 'answer == kFound)'),
+    ('names', NAMES, 'if (uint32_t(k >> 32) == text) {', 'if (uint32_t(k)) {'),
     ('copies', HOOKS, 'to > from && to - from < bytes', 'false'),
     ('copies', HOOKS, 'to > from && to - from < bytes', 'to > from && to - from + 1 < bytes'),
     ('copies', HOOKS, 'At(base, from), bytes);', 'At(base, from), bytes & ~1u);'),

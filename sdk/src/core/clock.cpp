@@ -167,17 +167,77 @@ double guest_time_scalar_ = 1.0;
 uint64_t guest_tick_frequency_ = Clock::host_tick_frequency_platform();
 // Base FILETIME of the guest system from app start.
 uint64_t guest_system_time_base_ = Clock::QueryHostSystemTime();
-// Combined time and frequency ratio between host and guest.
-// Split in numerator (first) and denominator (second).
-// Computed by RecomputeGuestTickScalar.
-std::pair<uint64_t, uint64_t> guest_tick_ratio_ = std::make_pair(1, 1);
-
-// Native guest ticks. Atomic so that a contended reader can take it without the mutex.
-std::atomic<uint64_t> last_guest_tick_count_{0};
-// Last sampled host tick count.
-uint64_t last_host_tick_count_ = Clock::QueryHostTickCount();
-// Mutex to ensure last_host_tick_count_ and last_guest_tick_count_ are in sync
+// ME1-NX (2026-12-30): what the guest's clock is counted from: at host tick `host` the guest's clock was `guest`, and it
+// runs num / den as fast. A game that times each of its objects reads the clock thousands of times a frame (Mass Effect:
+// 2.8 % of its game thread's work, half of it this mutex and the counters), so a read takes no lock: the guest's time is
+// a pure function of the host's until the anchor moves, which at most one read a millisecond does. `version` is odd while
+// that happens. The anchor moves by whole multiples of den host ticks, so nothing is rounded away and no reader sees the
+// clock go back.
+struct TickAnchor {
+  std::atomic<uint32_t> version{0};
+  std::atomic<uint64_t> host{0}, guest{0}, num{1}, den{1};
+};
+TickAnchor anchor_;
+// Whoever moves the anchor.
 std::mutex tick_mutex_;
+
+// The longest time between two moves of the anchor.
+uint64_t AnchorLifeTicks() {
+  static const uint64_t ticks = std::max<uint64_t>(1, Clock::QueryHostTickFrequency() / 1000);
+  return ticks;
+}
+
+struct AnchorValue {
+  uint64_t host, guest, num, den;
+};
+
+// False: it was being moved.
+inline bool ReadAnchor(AnchorValue& a) {
+  const uint32_t version = anchor_.version.load(std::memory_order_acquire);
+  a.host = anchor_.host.load(std::memory_order_relaxed);
+  a.guest = anchor_.guest.load(std::memory_order_relaxed);
+  a.num = anchor_.num.load(std::memory_order_relaxed);
+  a.den = anchor_.den.load(std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_acquire);
+  return !(version & 1) && anchor_.version.load(std::memory_order_relaxed) == version;
+}
+
+// With tick_mutex_ held.
+void WriteAnchor(const AnchorValue& a) {
+  const uint32_t version = anchor_.version.load(std::memory_order_relaxed);
+  anchor_.version.store(version + 1, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);
+  anchor_.host.store(a.host, std::memory_order_relaxed);
+  anchor_.guest.store(a.guest, std::memory_order_relaxed);
+  anchor_.num.store(a.num, std::memory_order_relaxed);
+  anchor_.den.store(a.den, std::memory_order_relaxed);
+  anchor_.version.store(version + 2, std::memory_order_release);
+}
+
+// With tick_mutex_ held: the anchor moved to (just before) the host tick `now`; the guest's clock at `now`.
+uint64_t MoveAnchor(uint64_t now) {
+  AnchorValue a{anchor_.host.load(std::memory_order_relaxed), anchor_.guest.load(std::memory_order_relaxed),
+                anchor_.num.load(std::memory_order_relaxed), anchor_.den.load(std::memory_order_relaxed)};
+  if (now <= a.host) return a.guest;
+  uint64_t delta = now - a.host;
+  // ME2 (2026-10-27, from ds2-nx sdk-patches/0007): the guest never saw its console sleep. While the process is
+  // suspended (Switch sleep, HOME) no thread reads the clock, so the first read after it would carry the whole nap
+  // in one step, and games take that as one enormous frame (Dead Space 2's RenderWare Audio crashed within seconds
+  // of waking). A running game reads the clock far more often than clock_max_gap_ms, so a longer gap is cut to it.
+  static const uint64_t max_gap_ticks = [] {
+    const uint64_t ms = uint64_t(std::max(0, REXCVAR_GET(clock_max_gap_ms)));
+    return ms ? std::max(ms * Clock::QueryHostTickFrequency() / 1000, 2 * AnchorLifeTicks()) : 0;
+  }();
+  if (max_gap_ticks && delta > max_gap_ticks) {
+    a.host = now - max_gap_ticks;
+    delta = max_gap_ticks;
+  }
+  const uint64_t steps = delta / a.den;
+  a.host += steps * a.den;
+  a.guest += steps * a.num;
+  WriteAnchor(a);
+  return a.guest + (now - a.host) * a.num / a.den;
+}
 
 void RecomputeGuestTickScalar() {
   // Create a rational number with numerator (first) and denominator (second)
@@ -195,52 +255,38 @@ void RecomputeGuestTickScalar() {
   reduce_fraction(frac);
 
   std::lock_guard<std::mutex> lock(tick_mutex_);
-  guest_tick_ratio_ = frac;
+  // What has passed until now passed at the old speed.
+  const uint64_t now = Clock::QueryHostTickCount();
+  const uint64_t guest = anchor_.host.load(std::memory_order_relaxed) ? MoveAnchor(now) : 0;
+  WriteAnchor({now, guest, frac.first, frac.second});
 }
 
-// Update the guest timer for all threads.
-// Return a copy of the value so locking is reduced.
+// The guest's clock now, for all threads.
 uint64_t UpdateGuestClock() {
-  uint64_t host_tick_count = Clock::QueryHostTickCount();
+  const uint64_t host_tick_count = Clock::QueryHostTickCount();
+  AnchorValue a;
+  // An anchor in time to come: this thread was put aside between the two reads, or another one was quicker.
+  if (ReadAnchor(a) && (host_tick_count <= a.host || host_tick_count - a.host < AnchorLifeTicks())) {
+    return host_tick_count <= a.host ? a.guest : a.guest + (host_tick_count - a.host) * a.num / a.den;
+  }
 
   if (REXCVAR_GET(clock_no_scaling)) {
     // Nothing to update, calculate on the fly
-    return host_tick_count * guest_tick_ratio_.first / guest_tick_ratio_.second;
+    return host_tick_count * anchor_.num.load(std::memory_order_relaxed) / anchor_.den.load(std::memory_order_relaxed);
   }
 
   REX_SYS_COUNT(rex::syscount::kClockCall, 1);
   std::unique_lock<std::mutex> lock(tick_mutex_, std::defer_lock);
-  if (lock.try_lock()) {
-    // Translate host tick count to guest tick count.
-    uint64_t host_tick_delta =
-        host_tick_count > last_host_tick_count_ ? host_tick_count - last_host_tick_count_ : 0;
-    last_host_tick_count_ = host_tick_count;
-    // ME2 (2026-10-27, from ds2-nx sdk-patches/0007): the guest never saw its console sleep. While the process is
-    // suspended (Switch sleep, HOME) no thread reads the clock, so the first read after it would carry the whole nap
-    // in one step, and games take that as one enormous frame (Dead Space 2's RenderWare Audio crashed within seconds
-    // of waking). A running game reads the clock far more often than clock_max_gap_ms, so a longer gap is cut to it.
-    static const uint64_t max_gap_ticks =
-        uint64_t(std::max(0, REXCVAR_GET(clock_max_gap_ms))) * Clock::QueryHostTickFrequency() / 1000;
-    if (max_gap_ticks && host_tick_delta > max_gap_ticks) {
-      host_tick_delta = max_gap_ticks;
-    }
-    uint64_t guest_tick_delta =
-        host_tick_delta * guest_tick_ratio_.first / guest_tick_ratio_.second;
-    const uint64_t guest_tick_count =
-        last_guest_tick_count_.load(std::memory_order_relaxed) + guest_tick_delta;
-    last_guest_tick_count_.store(guest_tick_count, std::memory_order_release);
-    return guest_tick_count;
-  } else {
+  if (!lock.try_lock()) {
     REX_SYS_COUNT(rex::syscount::kClockBlocked, 1);
-    if (REXCVAR_GET(clock_nonblocking)) {
-      // Another thread is inside the update (a few instructions): its count is the one it is about to
-      // publish and that is what waiting for the lock used to return.
-      return last_guest_tick_count_.load(std::memory_order_acquire);
+    // Another thread is moving the anchor (a few instructions): the clock counted from where it was is the same.
+    if (REXCVAR_GET(clock_nonblocking) && ReadAnchor(a) && host_tick_count > a.host &&
+        host_tick_count - a.host < 16 * AnchorLifeTicks()) {
+      return a.guest + (host_tick_count - a.host) * a.num / a.den;
     }
-    // Wait until another thread has finished updating the clock.
     lock.lock();
-    return last_guest_tick_count_.load(std::memory_order_acquire);
   }
+  return MoveAnchor(host_tick_count);
 }
 
 // Offset of the current guest system file time relative to the guest base time.
@@ -290,7 +336,7 @@ void Clock::set_guest_time_scalar(double scalar) {
 
 std::pair<uint64_t, uint64_t> Clock::guest_tick_ratio() {
   std::lock_guard<std::mutex> lock(tick_mutex_);
-  return guest_tick_ratio_;
+  return {anchor_.num.load(std::memory_order_relaxed), anchor_.den.load(std::memory_order_relaxed)};
 }
 
 uint64_t Clock::guest_tick_frequency() {

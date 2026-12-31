@@ -159,7 +159,7 @@ class Me1App : public rex::ReXApp {
            // long frame), renut_gpu_profile = 10 with banjo_renut_diag_gpu_shaders (GPU time per pass and shader).
            // LOG=1 bash tools/mac/build_switch.sh makes a test build, with the first of them and me1_diag_tick on.
 #if defined(ME1_TEST_LOG)
-           "log_to_file = true\nme1_diag_tick = true\nme1_diag_spike_threads = true\n"
+           "log_to_file = true\nme1_diag_tick = true\nme1_diag_spike_threads = true\ninput_diag_triggers = true\n"
 #else
            "log_to_file = false\n"
 #endif

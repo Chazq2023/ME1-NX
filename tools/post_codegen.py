@@ -105,6 +105,8 @@ def main():
         # REQUIRED with pch_no_volatile.py: without barriers GCC turns guest polling loops into infinite loops.
         run(tool('loop_barriers.py'), *[os.path.join(gen, t) for t in trees])
         run(tool('pch_cold_traps.py'), *[os.path.join(gen, t, 'sa2_pch.h') for t in trees])
+        # ME1-NX (2026-12-30): the statements of the last step out first, so that the steps between see only their own text.
+        run(tool('fetch_ahead.py'), '--undo', '--gen', os.path.join(gen, 'default'))
         for tree in trees:
             # Undo and redo in one pass: a function hooked since the last run (a new native) must be called through
             # its hook again. --redo writes only the files that change, so the build does not recompile the others.
@@ -161,6 +163,9 @@ def main():
     # textures are hashed whole without the cards (me1_renut_tiled_whole_hash).
     if os.environ.get('ME1_STORE_CARDS') == '1':
         run(tool('store_cards.py'), '--gen', os.path.join(gen, 'default'), '--hot', '-')
+    # ME1-NX (2026-12-30): the game's loops over actors and components ask for the memory of the next ones early. Last.
+    if optimised:
+        run(tool('fetch_ahead.py'), '--gen', os.path.join(gen, 'default'))
     if scratch:
         print(f'post_codegen: {flavor} codegen steps done on {gen}')
         return

@@ -93,6 +93,8 @@ def main():
         print('sa2_recomp.%s.cpp: %d recompiled functions: %d lost their profile (control flow changed), %d have '
               'none (new), %d keep it with moved lines, the others match unchanged' %
               (n, functions, len(lost), len(absent), len(moved)))
+        if lost:
+            print('  lost: ' + ' '.join(sorted(lost)[:20]))
         totals[0] += functions
         totals[1] += len(lost)
         totals[2] += len(absent)
