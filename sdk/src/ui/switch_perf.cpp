@@ -459,6 +459,8 @@ double g_window_fps = 0.0;
 u64 g_stack_agg_dropped = 0;
 u64 g_stack_agg_written = 0;
 constexpr size_t kStackAggMax = 30000;  // ME1-NX (2026-12-30): was 80000; the file is written whole each time
+// ME1-NX (2026-12-31): the smooth stretches filled it before the slow one came; the rest is for those (band 0).
+constexpr size_t kStackAggSmooth = 12000;
 
 void StackAggAdd(const std::vector<Sample>& samples, double fps, u64 now_ticks, u64 tick_freq) {
   const int band = fps < 28.0 ? 0 : (fps < 32.0 ? 1 : 2);
@@ -468,7 +470,7 @@ void StackAggAdd(const std::vector<Sample>& samples, double fps, u64 now_ticks, 
     for (size_t j = 0; j < kFrames && m.frames[j]; ++j) key = (key ^ m.frames[j]) * 0x100000001B3ull;
     auto it = g_stack_agg.find(key);
     if (it == g_stack_agg.end()) {
-      if (g_stack_agg.size() >= kStackAggMax) {
+      if (g_stack_agg.size() >= (band == 0 ? kStackAggMax : kStackAggSmooth)) {
         ++g_stack_agg_dropped;
         continue;
       }
@@ -600,7 +602,8 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
     for (size_t k = 0; k < order.size() && k < size_t(g_stacks_top); ++k) g_slots[order[k]].focus = true;
     for (size_t i : order) {
       for (const std::string& want : g_stacks_always) {
-        if (!want.empty() && std::strstr(g_slots[i].name, want.c_str())) g_slots[i].focus = true;
+        // ME1-NX (2026-12-31): not one that does nothing (three threads start at the engine's drawing, one of them draws).
+        if (!want.empty() && std::strstr(g_slots[i].name, want.c_str()) && g_slots[i].cpu >= 2.0) g_slots[i].focus = true;
       }
     }
     g_focus_count = 0;
@@ -1180,6 +1183,9 @@ void ProfilerMain(void*) {
   {
     const std::string top = rex::cvar::GetFlagByName("switch_profile_stacks_top");
     g_stacks_top = std::max(0, std::min(16, std::atoi(top.c_str())));
+  }
+  const auto read_always = [] {
+    g_stacks_always.clear();
     const std::string always = rex::cvar::GetFlagByName("switch_profile_stacks_always");
     for (size_t start = 0; start <= always.size();) {
       size_t end = always.find(',', start);
@@ -1190,7 +1196,8 @@ void ProfilerMain(void*) {
       if (!item.empty()) g_stacks_always.push_back(item);
       start = end + 1;
     }
-  }
+  };
+  read_always();
   g_hitches_only = rex::cvar::GetFlagByName("switch_profile_hitches_only") == "true";
   if (sample_stacks) {
     g_samples = new (std::nothrow) Sample[kMaxSamples];
@@ -1251,6 +1258,7 @@ void ProfilerMain(void*) {
         if (!g_samples) g_samples = new (std::nothrow) Sample[kMaxSamples];
         if (g_samples) {
           g_sample_count = 0;
+          read_always();  // the title may have named them just now
           g_hitches_only = false;
           g_stacks_top = std::max(g_stacks_top, 1);
           sample_stacks = report = true;

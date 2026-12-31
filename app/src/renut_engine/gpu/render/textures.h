@@ -168,6 +168,10 @@ struct HostTexture {
   // colour target resolved without bias into a single-level 2D texture of its size and format): the copy is drawn only
   // when the target is written by anything but a whole clear (render/draw.cpp, "Colour hand-over").
   bool color_handover = false;
+  // ME1-NX (2026-12-31, me1_renut_scene_keep; render/draw.cpp, "The scene kept across a shadowed light"): a resolve
+  // into it was left out, its content is the scene target's; and that content is gone since.
+  bool kept = false;
+  bool kept_lost = false;
   // me2-nx-deko (2026-11-06): a level of it came from g_texture_replace (the Switch button icons): a point-filtered
   // fetch that shrinks it is filtered linearly instead (TextureBinding::smooth_minify).
   bool replaced_icon = false;
@@ -268,6 +272,9 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
 // (its own texture); and a destination that goes stops holding anything.
 uint32_t DepthHandOverSlotLocked(HostTexture &dest, const plume::RenderComponentMapping &mapping, BindEffects *fx);
 void DepthHandOverForgetLocked(HostTexture &dest);
+// ME1-NX (2026-12-31, me1_renut_scene_keep): a texture with 'kept' or 'kept_lost' is about to be read; it goes.
+void SceneKeepReadLocked(HostTexture &t, plume::RenderTextureLayout layout);
+void SceneKeepForgetLocked(HostTexture &t);
 // me2-nx-deko (2026-11-06, me2_renut_color_handover): a destination whose content is elsewhere (a target's image or the
 // held one) gets it into its own texture now, for code that reads its texture directly (the final pass's FXAA / upscale).
 void HandOverMaterialiseLocked(HostTexture &dest);

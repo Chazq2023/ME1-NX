@@ -58,6 +58,9 @@ std::vector<uint64_t> g_totals;
 std::vector<uint64_t> g_draws;  // banjo-nx (package 28b): draws per kind (CountDraw)
 std::vector<uint64_t> g_vertices;  // ME1-NX: and their indices
 uint64_t g_frames = 0;
+// ME1-NX (2026-12-31): the slowest of these frames by itself: a drop of a few seconds is lost in a 10 s average.
+std::vector<uint64_t> g_frame, g_slowest;
+uint64_t g_slowest_total = 0;
 std::chrono::steady_clock::time_point g_last_report = std::chrono::steady_clock::now();
 
 void Write(VideoState &s, Slot &slot, uint32_t label) {
@@ -93,6 +96,17 @@ void Report(double interval) {
       lines += fmt::format("  ({:.1f} draws a frame, {:.1f} k indices)", double(draws) / double(g_frames),
                            double(g_vertices[k]) / double(g_frames) / 1000.0);
   }
+  if (g_slowest_total && g_frames > 1) {
+    kinds.clear();
+    for (uint32_t i = 0; i < g_slowest.size(); ++i)
+      if (g_slowest[i])
+        kinds.emplace_back(g_slowest[i], i);
+    std::sort(kinds.rbegin(), kinds.rend());
+    lines += fmt::format("\n  the slowest of them: {:.3f} ms", double(g_slowest_total) / 1e6);
+    for (size_t i = 0; i < kinds.size() && i < 16; ++i)
+      lines += fmt::format("\n    {:7.3f} ms  {}", double(kinds[i].first) / 1e6, g_names[kinds[i].second]);
+  }
+  g_slowest_total = 0;
   RGPU_INFO("GPU profile: {:.3f} ms per frame over {} frames{}", double(total) / per_frame,
             g_frames, lines);
   std::fill(g_totals.begin(), g_totals.end(), 0);
@@ -190,10 +204,19 @@ void Collect(VideoState &s, uint32_t index) {
   const uint64_t *ns = slot.pool->getResults();
   if (g_totals.size() < g_names.size())
     g_totals.resize(g_names.size());
+  g_frame.assign(g_names.size(), 0);
+  uint64_t frame_total = 0;
   for (uint32_t i = 0; i + 1 < slot.count; ++i) {
     if (slot.labels[i] == kEndOfList || slot.lists[i] != slot.lists[i + 1] || ns[i + 1] <= ns[i])
       continue;
-    g_totals[slot.labels[i]] += ns[i + 1] - ns[i];
+    g_frame[slot.labels[i]] += ns[i + 1] - ns[i];
+    frame_total += ns[i + 1] - ns[i];
+  }
+  for (uint32_t i = 0; i < g_frame.size(); ++i)
+    g_totals[i] += g_frame[i];
+  if (frame_total > g_slowest_total) {
+    g_slowest_total = frame_total;
+    g_slowest.swap(g_frame);
   }
   ++g_frames;
   Report(REXCVAR_GET(renut_gpu_profile));

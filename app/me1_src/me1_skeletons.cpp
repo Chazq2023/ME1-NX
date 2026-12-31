@@ -1,20 +1,21 @@
-// ME1-NX (2026-12-31): the characters' skeletons: fewer poses for those that are not worth one every frame
-// (me1_pose_rate.h), and their memory asked for ahead.
+// ME1-NX (2026-12-31): the characters' skeletons: fewer poses for those nobody sees (me1_pose_rate.h), and their memory
+// asked for ahead.
 //
 // USkeletalMeshComponent::Tick (sub_824C1058) was a quarter of the game thread's work in a fight (run 19's stacks) and 8 ms
 // a frame on the Citadel (run 24), most of it UpdateSkelPose (sub_824C5B50) and the transform update after it. The
 // animations' own tick is before that and goes on as ever: their time, their notifies (steps, sounds), what they lead to.
 //
-// How often an actor's skeletons take a pose:
-//   - not rendered for a second: every third frame (me1_unseen_pose_every); every second within kNear of the point the
-//     camera looks at, whose shadows may be in the picture; every frame within kAtHand.
-//   - rendered, but small (me1_small_pose_size): every second frame (me1_small_pose_every). Where it stands and which way
-//     it faces is new in every frame all the same.
-//   - every frame: all others, and an actor of which a skeleton moves it (root motion) or has physics blended in (it falls).
+// A character that is drawn takes a new pose in every frame, however small it is. (For one run those a tenth of the picture
+// high took every second one. In a cutscene the picture is not taken by the camera the mesh's tick asks for its distance, so
+// the people right in front of it went at half the rate: run 25, the way into the Citadel. No rule may lean on that camera
+// alone.) Every third frame (me1_unseen_pose_every) is for an actor that
+//   - was not rendered for a second, and
+//   - is not within kNear of one that was, nor of the point the camera looks at: its shadow may be in the picture, or the
+//     next shot of a conversation is of it, and
+//   - has no skeleton that moves it (root motion) or has physics blended in (it falls).
 //
 // The engine leaves the pose out by itself for a mesh not rendered for a second, unless bUpdateSkelWhenNotRendered is set,
-// and here it is set for all: for those the flag is taken away for the length of the tick. For the small ones the pose
-// update does nothing, and neither does the transform update when the actor did not move.
+// and here it is set for all: the flag is taken away for the length of the tick.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -22,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -35,19 +37,9 @@
 #include "me1_tick.h"
 
 REXCVAR_DEFINE_INT32(me1_unseen_pose_every, 3, "ME1/CPU",
-                     "A character out of sight takes a new pose every so many frames (every second at most when it is near); "
-                     "1 = every frame, as the game does")
+                     "A character out of sight, and not near one in sight, takes a new pose every so many frames; 1 = every "
+                     "frame, as the game does")
     .range(1, 8)
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(me1_small_pose_every, 2, "ME1/CPU",
-                     "A character that is small in the picture takes a new pose every so many frames; 1 = every frame, as the "
-                     "game does")
-    .range(1, 4)
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_DOUBLE(me1_small_pose_size, 0.06, "ME1/CPU",
-                      "What small is: the radius around it as a part of half the picture's width. 0.06 is a person 20 m away, "
-                      "a tenth of the picture high")
-    .range(0.0, 0.5)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 REX_EXTERN(__imp__sub_824C1058);  // USkeletalMeshComponent::Tick(FLOAT seconds)
@@ -58,11 +50,7 @@ namespace {
 
 // USkeletalMeshComponent (Engine.xxx has the order of the properties, sub_824C5B50 the offsets).
 constexpr uint32_t kOwner = 76;
-constexpr uint32_t kState = 80;                    // UActorComponent's and UPrimitiveComponent's flags
-constexpr uint32_t kAttached = 0x80000000u;        // the transform update after a pose is for these
-constexpr uint32_t kMoved = 0x10000000u;           // its transform is to be brought up to date
 constexpr uint32_t kLastRender = 608;
-constexpr uint32_t kRadius = 412;                  // Bounds.SphereRadius
 constexpr uint32_t kSkeletalMesh = 640, kAnimations = 648, kNodes = 652, kMeshObject = 676, kSpaceBases = 684,
                    kLocalAtoms = 696, kRequired = 708, kParent = 720;
 constexpr uint32_t kPhysicsWeight = 672;
@@ -81,7 +69,6 @@ constexpr uint32_t kWorld = 0x82EAEA94u;    // GWorld; + 84 its persistent level
 constexpr uint32_t kTimeSeconds = 740;      // AWorldInfo::TimeSeconds
 constexpr float kUnseen = 1.0f;             // seconds, as the engine's own rule
 constexpr float kNear = 1500.0f;            // 15 m
-constexpr float kAtHand = 500.0f;
 
 uint32_t Load(const uint8_t* base, uint32_t va) {
   return __builtin_bswap32(*reinterpret_cast<const uint32_t*>(base + va));
@@ -93,9 +80,9 @@ struct Point {
   float x = 0.0f, y = 0.0f, z = 0.0f;
 };
 Point LoadPoint(const uint8_t* base, uint32_t va) { return {LoadF(base, va), LoadF(base, va + 4), LoadF(base, va + 8)}; }
-float Distance(const Point& a, const Point& b) {
+bool Near(const Point& a, const Point& b) {
   const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
-  return std::sqrt(x * x + y * y + z * z);
+  return x * x + y * y + z * z < kNear * kNear;
 }
 
 // The skeletons tick in the same order every frame, and most of what a tick reads was last read a frame ago: it waits for
@@ -156,18 +143,16 @@ struct Skeletons {
   me1::PoseRate rate;
   Ahead ahead;
   const uint32_t unseen_every = uint32_t(REXCVAR_GET(me1_unseen_pose_every));
-  const uint32_t small_every = uint32_t(REXCVAR_GET(me1_small_pose_every));
-  const float small_size = float(REXCVAR_GET(me1_small_pose_size));
   uint32_t tick = 0;            // me1::tick's, the last seen here
   uint32_t looking = 0;         // the mesh whose tick this is: the point sub_827BF918 gives is the camera's
-  uint32_t still = 0;           // the mesh whose pose update has nothing to do
-  bool detached = false;        // its transform update has nothing to do either
   bool known = false;
-  Point focus, eye;             // the camera's
-  float angle = 0.0f, reach = 1.0f;  // across the picture, degrees; the tangent of half of it
+  Point focus;                  // the point the camera looks at
+  std::vector<Point> seen, seen_now;  // where the actors rendered in the last second were in the last tick; so far in this
   // For the log, since the last line.
-  uint32_t ticks = 0, frames = 0, unseen = 0, tied = 0, small = 0, waited = 0;
+  uint32_t ticks = 0, frames = 0, unseen = 0, tied = 0, waited = 0;
   double ms = 0.0;
+  Point eye;                    // the camera's place, and the angle across its picture in degrees
+  float angle = 0.0f;
 };
 
 // The game's thread's: its first tick makes it.
@@ -176,25 +161,24 @@ Skeletons& Get() {
   return s;
 }
 
-enum Kind : uint8_t { kFull, kSmall, kOutOfSight };
-
-// How often an actor's skeletons take a pose (above).
-uint32_t Every(const Skeletons& s, const uint8_t* base, me1::PoseRate::Actor& a) {
-  a.kind = kFull;
+// How often an actor's skeletons take a pose (above). Asked once a tick.
+uint32_t Every(Skeletons& s, const uint8_t* base, me1::PoseRate::Actor& a) {
+  a.unseen = false;
   const uint32_t world = Load(base, kWorld);
   const uint32_t level = world ? Load(base, world + 84) : 0;
   const uint32_t actors = level ? Load(base, level + 60) : 0;
   const uint32_t info = actors ? Load(base, actors) : 0;
-  if (!info || !s.known) return 1;
+  if (!info) return 1;
   const Point at = LoadPoint(base, a.actor + kActorLocation);
-  if (LoadF(base, a.actor + kActorLastRender) < LoadF(base, info + kTimeSeconds) - kUnseen) {
-    a.kind = kOutOfSight;
-    const float away = Distance(at, s.focus);
-    return away > kNear ? s.unseen_every : away > kAtHand ? std::min(s.unseen_every, 2u) : 1;
+  if (!(LoadF(base, a.actor + kActorLastRender) < LoadF(base, info + kTimeSeconds) - kUnseen)) {
+    s.seen_now.push_back(at);
+    return 1;
   }
-  if (!(a.radius < s.small_size * s.reach * Distance(at, s.eye))) return 1;
-  a.kind = kSmall;
-  return s.small_every;
+  a.unseen = true;
+  if (!s.known || Near(at, s.focus)) return 1;
+  for (const Point& p : s.seen)
+    if (Near(at, p)) return 1;
+  return s.unseen_every;
 }
 
 }  // namespace
@@ -205,12 +189,11 @@ std::string Report() {
   Skeletons& s = Get();
   if (!s.frames) return {};
   const double n = s.frames;
-  std::string line = fmt::format("a frame: {:.1f} skeletons, {:.2f} ms; {:.1f} not seen for a second, {:.1f} small, {:.1f} moved by "
-                                 "their animation or physics; {:.1f} kept their pose; the camera at {:.0f} {:.0f} {:.0f}, {:.0f} "
-                                 "degrees",
-                                 s.ticks / n, s.ms / n, s.unseen / n, s.small / n, s.tied / n, s.waited / n, s.eye.x, s.eye.y,
-                                 s.eye.z, s.angle);
-  s.ticks = s.frames = s.unseen = s.small = s.tied = s.waited = 0;
+  std::string line = fmt::format("a frame: {:.1f} skeletons, {:.2f} ms; {:.1f} not seen for a second, {:.1f} moved by their "
+                                 "animation or physics; {:.1f} kept their pose; the camera at {:.0f} {:.0f} {:.0f}, {:.0f} degrees",
+                                 s.ticks / n, s.ms / n, s.unseen / n, s.tied / n, s.waited / n, s.eye.x, s.eye.y, s.eye.z,
+                                 s.angle);
+  s.ticks = s.frames = s.unseen = s.tied = s.waited = 0;
   s.ms = 0.0;
   return line;
 }
@@ -226,6 +209,8 @@ REX_HOOK_RAW(sub_824C1058) {
   if (const uint32_t tick = me1::tick::g_state.ticks; tick != s.tick) {
     s.tick = tick;
     s.rate.NextTick();
+    s.seen.swap(s.seen_now);
+    s.seen_now.clear();
     ++s.frames;
   }
   ++s.ticks;
@@ -235,7 +220,6 @@ REX_HOOK_RAW(sub_824C1058) {
   s.ahead.Begin(base, component);
 
   bool hide = false;  // take its bUpdateSkelWhenNotRendered away
-  s.still = 0, s.detached = false;
   const uint32_t owner = Load(base, component + kOwner);
   me1::PoseRate::Actor* const actor =
       owner ? s.rate.Of(owner, [&](me1::PoseRate::Actor& a) { return Every(s, base, a); }) : nullptr;
@@ -244,43 +228,27 @@ REX_HOOK_RAW(sub_824C1058) {
     const bool tied = root[0] != kIgnore || root[1] != kIgnore || root[2] != root[3] || base[component + kRootRotation] != 0 ||
                       LoadF(base, component + kPhysicsWeight) != 0.0f;
     actor->tied_now |= tied;
-    actor->now = std::max(actor->now, LoadF(base, component + kRadius));
-    s.tied += tied, s.unseen += actor->kind == kOutOfSight, s.small += actor->kind == kSmall;
-    if (!tied && s.rate.Waits(*actor) && s.rate.Owe(component, float(ctx.f1.f64))) {
-      ++s.waited;
+    s.tied += tied, s.unseen += actor->unseen;
+    if (!tied && s.rate.Waits(*actor) && (Load(base, component + kFlags) & kUpdateWhenNotRendered)) {
       const uint32_t info = Load(base, Load(base, Load(base, Load(base, kWorld) + 84) + 60));
       hide = LoadF(base, component + kLastRender) < LoadF(base, info + kTimeSeconds) - kUnseen &&
-             (Load(base, component + kFlags) & kUpdateWhenNotRendered);
-      if (!hide) s.still = component;
+             s.rate.Owe(component, float(ctx.f1.f64));
+      s.waited += hide;
     }
   }
   if (hide) Store(base, component + kFlags, Load(base, component + kFlags) & ~kUpdateWhenNotRendered);
   s.looking = component;
   __imp__sub_824C1058(ctx, base);
-  s.looking = 0, s.still = 0;
+  s.looking = 0;
   if (hide) Store(base, component + kFlags, Load(base, component + kFlags) | kUpdateWhenNotRendered);
-  if (s.detached) Store(base, component + kState, Load(base, component + kState) | kAttached);
   s.ahead.End(base, component);
   if (measure) s.ms += std::chrono::duration<double, std::milli>(me1::tick::Clock::now() - from).count();
 }
 
 // void USkeletalMeshComponent::UpdateSkelPose(FLOAT seconds, UBOOL face) [sub_824C5B50]
 REX_HOOK_RAW(sub_824C5B50) {
-  if (me1::tick::Inside(&ctx)) {
-    Skeletons& s = Get();
-    const uint32_t component = ctx.r3.u32;
-    if (s.still && s.still == component) {
-      s.still = 0;
-      // Without a new pose the transform update after it is for an actor that moved.
-      const uint32_t state = Load(base, component + kState);
-      if ((state & kAttached) && !(state & kMoved)) {
-        s.detached = true;
-        Store(base, component + kState, state & ~kAttached);
-      }
-      return;
-    }
-    if (ctx.f1.f64 > 0.0) ctx.f1.f64 = double(float(ctx.f1.f64) + s.rate.Behind(component));
-  }
+  // The poses it went without are made up for: its face and sounds go by the time given here.
+  if (ctx.f1.f64 > 0.0 && me1::tick::Inside(&ctx)) ctx.f1.f64 = double(float(ctx.f1.f64) + Get().rate.Behind(ctx.r3.u32));
   __imp__sub_824C5B50(ctx, base);
 }
 
@@ -293,9 +261,6 @@ REX_HOOK_RAW(sub_827BF918) {
   if (!s.looking) return;
   s.focus = LoadPoint(base, result);
   s.eye = LoadPoint(base, camera + kView);
-  if (const float angle = LoadF(base, camera + kViewAngle); angle != s.angle) {
-    s.angle = angle;
-    s.reach = std::tan((angle > 1.0f && angle < 170.0f ? angle : 80.0f) * 0.5f * 0.01745329f);
-  }
+  s.angle = LoadF(base, camera + kViewAngle);
   s.known = true;
 }

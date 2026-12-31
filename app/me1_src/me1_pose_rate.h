@@ -20,8 +20,7 @@ class PoseRate {
   struct Actor {
     uint32_t actor = 0, tick = 0;
     uint32_t every = 1;                // this tick: a pose every so many
-    uint8_t kind = 0;                  // the caller's: why
-    float radius = 0.0f, now = 0.0f;   // the largest of its skeletons, in its last tick and so far in this one
+    bool unseen = false;               // the caller's
     bool tied = false, tied_now = false;  // one of them has to take every pose
   };
 
@@ -41,12 +40,13 @@ class PoseRate {
       a.tied = true;  // until all of its skeletons have been seen once
     } else if (a.tick != tick_) {
       const bool known = tick_ - a.tick < kForgotten;
-      a.radius = a.now, a.tied = a.tied_now || !known;
+      a.tied = a.tied_now || !known;
     } else {
       return &a;
     }
-    a.tick = tick_, a.now = 0.0f, a.tied_now = false;
-    a.every = a.tied ? 1 : decide(a);
+    a.tick = tick_, a.tied_now = false;
+    const uint32_t every = decide(a);  // asked for a tied one too: the caller counts who is in sight
+    a.every = a.tied ? 1 : every;
     return &a;
   }
 

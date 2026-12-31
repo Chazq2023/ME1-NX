@@ -50,6 +50,12 @@
 //   sub_82393998 keeps their counts). They never get the "visible" answer. And the engine's read divides by the samples
 //   of a pixel (2: the console draws with 2x MSAA), which this renderer draws once: the count is multiplied by them, or
 //   every flare would have half its strength and an object of one pixel none.
+//   ME1-NX (2026-12-31): the engine takes its queries from a pool and asks for up to eight hidden objects with one, so what
+//   a query found before says nothing about the object it is used for now. For the objects of the scene the reader therefore
+//   says which one it asks about (tools/fetch_ahead.py, OBJECT), and a late answer comes from that object's own history
+//   (me1_occlusion_history.h): visible before = visible at once, hidden for ten answers = still hidden at once, else the
+//   wait. Without it the slow frames at the first view over the Citadel drew ~250 objects of ~600 that were behind
+//   something. And when every wait of the frame before ran out, the GPU is a whole frame behind: one short try, not 3 ms.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -79,6 +85,7 @@
 #include "renut_engine/gpu/render/surfaces.h"
 #include "sa2_capture.h"  // g_sa2_game_frames: counted at each Swap
 #include "me1_flare_counts.h"
+#include "me1_occlusion_history.h"
 
 REXCVAR_DEFINE_BOOL(me1_occlusion_queries, true, "ME1/Renderer",
                     "Real occlusion queries for the game's occlusion culling (host queries around the query's draws); off = "
@@ -99,6 +106,9 @@ REXCVAR_DEFINE_INT32(me1_occlusion_frame_wait_us, 3000, "ME1/Renderer",
 REXCVAR_DEFINE_BOOL(me1_occlusion_stale_hidden, false, "ME1/Renderer",
                     "A late read whose query the GPU found hidden one issue earlier, when the frame's waits are used "
                     "up, answers hidden (that older answer) instead of visible (objects blink: off)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(me1_occlusion_steady_hidden, true, "ME1/Renderer",
+                    "A late read for an object the GPU found hidden ten times in a row answers hidden at once")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(me1_occlusion_async, true, "ME1/Renderer",
                     "A reader that does not wait gets 'no result yet' (S_FALSE) while its query's GPU result is not "
@@ -254,6 +264,7 @@ enum Outcome : int {
   kLateWasVisible,  // late, and the GPU last found it visible: visible at once, no wait
   kLateNoBudget,  // late, the frame's waits used up: visible at once
   kStaleHidden,   // late, the frame's waits used up (or waited out), the GPU found it hidden one issue earlier: hidden
+  kSteadyHidden,  // late, the object was hidden the last ten times: hidden at once, no wait
   kGaveUp,        // no result for me1_occlusion_async_ms: visible
   kNoDraws,       // the issue had no host draw: visible
   kUnanswerable,  // unknown query, broken issue, no pool: visible
@@ -263,7 +274,7 @@ enum Outcome : int {
 constexpr const char* kOutcomeNames[kOutcomes] = {
     "GPU visible", "GPU hidden", "no result yet", "late (visible)", "late, was visible (no wait)",
     "late, frame's waits used up (visible)",
-    "late, hidden one issue earlier (no budget left: hidden)", "gave up (visible)", "no host draw", "unanswerable", "A/B off"};
+    "late, hidden one issue earlier (no budget left: hidden)", "late, hidden for long (hidden, no wait)", "gave up (visible)", "no host draw", "unanswerable", "A/B off"};
 std::atomic<uint64_t> st_reads[3][kOutcomes];
 std::atomic<uint64_t> st_begun{0}, st_host_draws{0}, st_ready_age[4], st_late_age[4], st_waits{0}, st_wait_us{0},
     st_recording{0}, st_asked_again{0};
@@ -274,8 +285,16 @@ std::atomic<uint64_t> st_flares[3];   // the lens flares' counts: 0 the GPU's, 1
 // The game frame whose waits g_budget_spent_us adds up (me1_occlusion_frame_wait_us).
 std::atomic<uint64_t> g_budget_frame{0};
 std::atomic<int64_t> g_budget_spent_us{0};
+// Of that frame's waits, those that brought the answer and those that ran out; and whether the next ones are short.
+std::atomic<uint32_t> g_waits_good{0}, g_waits_bad{0};
+std::atomic<bool> g_waits_short{false};
+constexpr int64_t kShortWaitUs = 500;
+
+me1::OcclusionHistory g_history;  // the scene's objects; UE3's rendering thread only
 
 thread_local bool t_measured = false;  // this thread's last answer was the GPU's own count
+thread_local uint32_t t_object = 0;    // the object (its component) the waiting read asks about, 0 = not said
+constexpr uint32_t kObjectMark = 0x4D453142u;  // tools/fetch_ahead.py, OBJECT
 thread_local int t_wait = -1;  // 1 around the GetData of the engine's waiting read sub_826E7C98, -1 elsewhere
 
 bool Enabled() {
@@ -359,20 +378,15 @@ uint32_t GuestCount(uint64_t host_samples, double f) {
   return uint32_t(std::clamp(std::round(double(host_samples) * k), 1.0, double(0x7FFFFFFFu)));
 }
 
-// A late read's query: the GPU's answer for its issue before `latest` into slot->last, when that one is written.
-void RefreshFromEarlier(QuerySlot* slot, uint64_t latest) {
-  const uint64_t seq = slot->previous.load(std::memory_order_acquire);
+// The GPU's answer for an earlier issue: 1 visible, 0 hidden, -1 not written yet or gone.
+int EarlierAnswer(uint64_t seq) {
   Record& r = g_records[seq & (kRecords - 1)];
   plume::RenderQueryPool* pool = g_pool.load(std::memory_order_acquire);
-  if (!seq || seq >= latest || !pool || r.seq.load(std::memory_order_acquire) != seq ||
-      r.state.load(std::memory_order_acquire) != kClosed) {
+  const uint32_t count = r.count.load(std::memory_order_relaxed), first = r.first.load(std::memory_order_relaxed);
+  if (!seq || !pool || r.seq.load(std::memory_order_acquire) != seq ||
+      r.state.load(std::memory_order_acquire) != kClosed || count == 0) {
     st_earlier[2].fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  const uint32_t first = r.first.load(std::memory_order_relaxed), count = r.count.load(std::memory_order_relaxed);
-  if (count == 0) {
-    st_earlier[2].fetch_add(1, std::memory_order_relaxed);
-    return;
+    return -1;
   }
   uint64_t samples[64], sum = 0;
   bool ready = true;
@@ -385,10 +399,17 @@ void RefreshFromEarlier(QuerySlot* slot, uint64_t latest) {
   }
   if (!ready || r.seq.load(std::memory_order_acquire) != seq) {
     st_earlier[ready ? 2 : 1].fetch_add(1, std::memory_order_relaxed);
-    return;
+    return -1;
   }
   st_earlier[0].fetch_add(1, std::memory_order_relaxed);
-  slot->last.store(sum ? 1 : 0, std::memory_order_relaxed);
+  return sum ? 1 : 0;
+}
+
+// A late read's query: the GPU's answer for its issue before `latest` into slot->last, when that one is written.
+void RefreshFromEarlier(QuerySlot* slot, uint64_t latest) {
+  const uint64_t seq = slot->previous.load(std::memory_order_acquire);
+  if (const int answer = EarlierAnswer(seq < latest ? seq : 0); answer >= 0)
+    slot->last.store(int8_t(answer), std::memory_order_relaxed);
 }
 
 void CountRead(int reader, Outcome outcome) {
@@ -418,6 +439,8 @@ Reply Answer(uint32_t query) {
   static const bool async = REXCVAR_GET(me1_occlusion_async);
   static const int64_t async_us = int64_t(REXCVAR_GET(me1_occlusion_async_ms)) * 1000;
   static const bool stale_hidden = REXCVAR_GET(me1_occlusion_stale_hidden);
+  static const bool steady_hidden = REXCVAR_GET(me1_occlusion_steady_hidden);
+  const uint32_t object = steady_hidden && wait == 1 ? t_object : 0;
   const uint64_t frame = g_sa2_game_frames.load(std::memory_order_relaxed);
   const uint64_t issued = r.frame.load(std::memory_order_relaxed);
   const uint64_t age = frame > issued ? frame - issued : 0;
@@ -463,7 +486,10 @@ Reply Answer(uint32_t query) {
           st_waits.fetch_add(1, std::memory_order_relaxed);
           st_wait_us.fetch_add(waited, std::memory_order_relaxed);
           g_budget_spent_us.fetch_add(int64_t(waited), std::memory_order_relaxed);
+          g_waits_good.fetch_add(1, std::memory_order_relaxed);
         }
+        if (object)
+          g_history.Answered(object, frame, seq, sum != 0, EarlierAnswer);
         if (wait == 0)
           ClearNoResult(query);
         if (QuerySlot* slot = FindQuerySlot(query, false))
@@ -498,8 +524,15 @@ Reply Answer(uint32_t query) {
     if (!waiting) {
       // Before the first wait: the GPU's last answer for this query (its issue before this one, when written) visible:
       // visible now (it most likely still is).
-      QuerySlot* slot = FindQuerySlot(query, false);
-      if (slot) {
+      if (object) {
+        const auto known = g_history.Late(object, frame, seq, EarlierAnswer);
+        if (known == me1::OcclusionHistory::Known::kSteadyHidden) {
+          st_late_age[age_slot].fetch_add(1, std::memory_order_relaxed);
+          CountRead(reader, kSteadyHidden);
+          return {0, false};
+        }
+        last = known == me1::OcclusionHistory::Known::kVisible ? 1 : -1;
+      } else if (QuerySlot* slot = FindQuerySlot(query, false)) {
         RefreshFromEarlier(slot, seq);
         last = slot->last.load(std::memory_order_relaxed);
       }
@@ -510,11 +543,15 @@ Reply Answer(uint32_t query) {
       }
       // The frame's waits: what is left of me1_occlusion_frame_wait_us.
       static const int64_t frame_budget = REXCVAR_GET(me1_occlusion_frame_wait_us);
-      if (g_budget_frame.load(std::memory_order_relaxed) != frame) {
+      if (const uint64_t before = g_budget_frame.load(std::memory_order_relaxed); before != frame) {
+        const uint32_t good = g_waits_good.exchange(0, std::memory_order_relaxed);
+        const uint32_t bad = g_waits_bad.exchange(0, std::memory_order_relaxed);
+        g_waits_short.store(before + 1 == frame && bad && !good, std::memory_order_relaxed);
         g_budget_frame.store(frame, std::memory_order_relaxed);
         g_budget_spent_us.store(0, std::memory_order_relaxed);
       }
-      budget_us = std::min<int64_t>(wait_us, frame_budget - g_budget_spent_us.load(std::memory_order_relaxed));
+      const int64_t whole = g_waits_short.load(std::memory_order_relaxed) ? std::min(frame_budget, kShortWaitUs) : frame_budget;
+      budget_us = std::min<int64_t>(wait_us, whole - g_budget_spent_us.load(std::memory_order_relaxed));
       if (budget_us <= 0) {
         st_late_age[age_slot].fetch_add(1, std::memory_order_relaxed);
         if (last == 0 && stale_hidden) {
@@ -528,6 +565,7 @@ Reply Answer(uint32_t query) {
       start = now;
     } else if (now - start > std::chrono::microseconds(budget_us)) {
       g_budget_spent_us.fetch_add(budget_us, std::memory_order_relaxed);
+      g_waits_bad.fetch_add(1, std::memory_order_relaxed);
       st_waits.fetch_add(1, std::memory_order_relaxed);
       st_wait_us.fetch_add(uint64_t(budget_us), std::memory_order_relaxed);
       st_late_age[age_slot].fetch_add(1, std::memory_order_relaxed);
@@ -693,9 +731,12 @@ BANJO_RENUT_HOOK_RAW(sub_82229158) {
 // The engine's occlusion result read [sub_826E7C98(query, pData)]: it waits for the answer (see above).
 BANJO_RENUT_HOOK_RAW(sub_826E7C98) {
   const int saved = t_wait;
+  t_object = ctx.r7.u32 == kObjectMark ? ctx.r6.u32 : 0;
+  ctx.r7.u64 = 0;  // said once: the other readers (lights, flares) do not say anything
   t_wait = 1;
   __imp__sub_826E7C98(ctx, base);
   t_wait = saved;
+  t_object = 0;
 }
 
 // TMap<light, count>::Set(map, light, count) [sub_82393998], called only by the results' reader (sub_82392F28), right after

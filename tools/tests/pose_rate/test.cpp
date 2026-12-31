@@ -13,8 +13,7 @@ int main() {
   const auto must = [&](bool ok, const char* what) { if (!ok) ++bad, std::printf("WRONG: %s\n", what); };
   constexpr float kFrame = 1.0f / 30.0f;
 
-  // 90 actors of one to four skeletons, now near, now small, now out of sight, a few of them moved by their animation for a
-  // while: all skeletons of an actor take their poses in the same frames, the time they are given is the time that passed,
+  // 90 actors of one to four skeletons, now in sight, now out of it, a few of them moved by their animation for a while: all skeletons of an actor take their poses in the same frames, the time they are given is the time that passed,
   // and the work is even.
   const auto rate = std::make_unique<me1::PoseRate>();
   std::mt19937 rng(1);
@@ -40,7 +39,7 @@ int main() {
         const bool tied = a.tied && i == 0;  // the body
         s.passed += kFrame, ++ticks;
         me1::PoseRate::Actor* const x = rate->Of(a.at, [&](const me1::PoseRate::Actor&) { return a.every; });
-        if (x) x->tied_now |= tied, x->now = std::max(x->now, 100.0f);
+        if (x) x->tied_now |= tied;
         if (x && !tied && rate->Waits(*x) && rate->Owe(s.at, kFrame)) {
           ++waits, a.worst = std::max(a.worst, ++s.since);
           continue;
@@ -68,16 +67,14 @@ int main() {
   must(waits > ticks / 7 && uneven < 40, "the work is not spread");
   must(apart < 700 && tied_waits == 0, "a head and its body take turns");  // the frame in which the body becomes tied
 
-  // An actor's size is known in its second tick, and its first is a pose. After a while without a word it is new again.
+  // The first tick of an actor is a pose. After a while without a word it is new again.
   me1::PoseRate one;
-  float seen = -1.0f;
-  const auto three = [&](const me1::PoseRate::Actor& a) { seen = a.radius; return 3u; };
+  const auto three = [](const me1::PoseRate::Actor&) { return 3u; };
   one.NextTick();
   me1::PoseRate::Actor* a = one.Of(0xA1000000u, three);
-  must(a && seen < 0 && !one.Waits(*a), "the first tick is not a pose");
-  a->now = 90.0f;
+  must(a && !one.Waits(*a), "the first tick is not a pose");
   one.NextTick();
-  must(one.Of(0xA1000000u, three) && seen == 90.0f, "the size is not kept");
+  must(one.Of(0xA1000000u, three) && a->every == 3, "the second tick is not the rule's");
   must(one.Owe(0xA1000040u, 1.0f), "no room");
   for (int i = 0; i < 20; ++i) one.NextTick();
   must(one.Behind(0xA1000040u) == 0.0f, "an old debt is paid to a new object");

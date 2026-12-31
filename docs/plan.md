@@ -181,22 +181,43 @@ of actors and 7 to 8.4 of the world a frame, a collection of 14 to 20 ms every 3
 
 Run 24 on what is left there: the game's thread needs 32 to 33 ms a frame on average (actors 15 to 17, of which ~120
 skeletons 8; the world 7 to 10; the HUD 4), so any burst shows. A third of the skeletons are out of sight; only 19 to 28 of
-them kept their pose. Then (2026-12-31, not measured on the console yet):
+them kept their pose. Then (2026-12-31):
 
-- **Small characters every second frame** (`me1_small_pose_every`, `me1_small_pose_size`: a person 20 m away), and those out
-  of sight within 15 m too. The turn is the actor's now, for all of its skeletons: a head hangs on its body's bones. Where a
-  character stands is still new in every frame.
+- **Not for characters in view.** One build gave small ones (a person 20 m away) a pose every second frame. The size was
+  taken from the camera of play, and in a cutscene the picture is not that camera's: people close up moved at half the rate
+  (run 25). Everyone rendered in the last second has a pose in every frame now, and so has everyone within 15 m of them. The
+  turn of the others is the actor's, for all of its skeletons: a head hangs on its body's bones.
 - **The bones natively** (`me1_native_bones`, `me1_bones.h`): ComposeSkeleton and the matrices for the GPU, the same bits.
 - **Memory asked for ahead**, as for the actors (`tools/fetch_ahead.py`): the next skeleton's component, mesh, bones and
   animation nodes while one ticks (`Ahead` in `me1_skeletons.cpp`; in run 19's stacks 29 % of the tick's own samples were on
   its first look at the mesh), a physics asset's bodies, the display list of a HUD movie, the next run of free blocks.
 
+Run 25: the first view over the Presidium after the ship has docked, 3.5 seconds at 19 fps, all three late. The engine's
+drawing thread took 52 ms a frame for ~4,000 draws, the GPU up to 56 at 853x480, the game's thread 22. What it led to
+(2026-12-31, not measured on the console yet):
+
+- **Late occlusion answers.** An answer the GPU had not written yet was "visible", so a slow frame drew ~250 objects of ~600
+  that are behind something, which made the next one slow too; and 3 ms of every such frame were spent waiting for answers
+  that could not come. An object found hidden ten times in a row now stays hidden for a late answer; it can appear one frame
+  late at most. The history is the object's (`me1_occlusion_history.h`, test: `tools/tests/occlusion_history`): the engine's
+  queries come from a pool and one stands for up to eight hidden objects.
+- **The scene stays in its target across a shadowed light** (`me1_renut_scene_keep`, `render/draw.cpp`): UE3 copies the
+  scene out of EDRAM, draws the light's shadows there and copies it back, five passes over the picture a light here, 7 to
+  9 ms of the GPU's time. Both copies are left out, and made after all when anything else touches either side. `[scene-keep]`
+  counts them.
+- **The engine's lists of meshes and its loops over the primitives** (`tools/fetch_ahead.py`; `tools/tests/fetch_ahead`):
+  their next entries are asked for early; single first looks at them were 10 of the 52 ms.
+- **Draws are handed over without needless copies** (`gpu/backend/queued.cpp`): 8 of the 52 ms. What a draw changes of the
+  device's state is found first, then stored in exactly that much memory that nobody clears; the frame with 4,000 draws no
+  longer asks the system for memory.
+
 The GPU profile's lines have the indices a frame beside the draws, to tell what costs pixels from what costs triangles, and
 `[masked-depth]` says how many leaves' draws go the new way.
 
 A release writes no log until "Logging" is turned on in the options menu (`me1_logging`, `me1_logging.cpp`: the log, `[tick]`,
-`[spike]`, `[input]` and the GPU's time by pass and pixel shader, from that moment on, no restart). "Detailed" is that and the
-stack sampler, whole stacks of the game's thread into `logs/rex/`, until the game ends. The other diagnostics are only in
+`[spike]`, `[input]` and the GPU's time by pass and pixel shader, also of the slowest frame alone, from that moment on, no
+restart). "Detailed" is that and the stack sampler, whole stacks of the game's thread, the engine's drawing and the
+renderer's into `logs/rex/`, until the game ends. The other diagnostics are only in
 `me1.toml`. The log has a `[gc]` line a collection and a `[glyphs]` line a font.
 
 `tools/tests/native_cpu`: `native_test.py` runs the game's own code (in an interpreter) and the native file on the same
